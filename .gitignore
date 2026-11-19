@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+__pycache__/
+*.log
+.dart_tool/
+build/
+coverage/
+.idea/
+bin/
+vendor/

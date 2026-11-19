@@ -1,0 +1,4 @@
+# AGENTS.md hanya diubah dengan izin eksplisit Andika.
+# Enforcement memerlukan branch protection/rules yang didukung paket GitHub.
+/AGENTS.md @0xMinomus
+/.github/CODEOWNERS @0xMinomus
