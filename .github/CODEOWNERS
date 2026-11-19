@@ -1,4 +1,5 @@
-# AGENTS.md hanya diubah dengan izin eksplisit Andika.
-# Enforcement memerlukan branch protection/rules yang didukung paket GitHub.
+# AGENTS dan aturan kepemilikannya hanya diubah dengan izin eksplisit Andika.
 /AGENTS.md @0xMinomus
+**/AGENTS.md @0xMinomus
+**/AGENTS.override.md @0xMinomus
 /.github/CODEOWNERS @0xMinomus
