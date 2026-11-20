@@ -37,6 +37,8 @@ type Config struct {
 	GoogleClientSecret       string
 	GoogleRedirectURL        string
 	GoogleOAuthSuccessTarget string
+
+	CronSecret string
 }
 
 // Load reads .env (if present) and parses environment configuration.
@@ -60,6 +62,7 @@ func Load() (*Config, error) {
 		GoogleClientSecret:       strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
 		GoogleRedirectURL:        envOr("GOOGLE_REDIRECT_URL", "http://localhost:8080/api/v1/google/oauth/callback"),
 		GoogleOAuthSuccessTarget: envOr("GOOGLE_OAUTH_SUCCESS_REDIRECT", "http://localhost:3000/workspace"),
+		CronSecret:               strings.TrimSpace(os.Getenv("CRON_SECRET")),
 	}
 
 	if cfg.JWTSecret == "" {

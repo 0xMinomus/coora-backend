@@ -13,9 +13,11 @@ import (
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
 	"github.com/0xMinomus/coora-backend/internal/chat"
+	"github.com/0xMinomus/coora-backend/internal/checkin"
 	"github.com/0xMinomus/coora-backend/internal/config"
 	"github.com/0xMinomus/coora-backend/internal/db"
 	"github.com/0xMinomus/coora-backend/internal/google"
+	"github.com/0xMinomus/coora-backend/internal/notification"
 	"github.com/0xMinomus/coora-backend/internal/realtime"
 	"github.com/0xMinomus/coora-backend/internal/schedule"
 	"github.com/0xMinomus/coora-backend/internal/task"
@@ -53,7 +55,14 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	hub := realtime.NewHub()
 	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
 	voiceRepo := realtime.NewGormVoiceRepository(gdb)
+	notifRepo := notification.NewGormRepository(gdb)
+	notifSvc := notification.NewService(notifRepo)
+	notifH := notification.NewHandler(notifSvc, "test-cron-secret")
+
 	taskRepo := task.NewGormRepository(gdb)
+	checkinRepo := checkin.NewGormRepository(gdb)
+	checkinH := checkin.NewHandler(checkinRepo, notifSvc, hub)
+
 	chatRepo := chat.NewGormRepository(gdb)
 	schedRepo := schedule.NewGormRepository(gdb)
 	googleRepo := google.NewGormRepository(gdb)
@@ -71,11 +80,13 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		AuthHandler:   auth.NewHandler(authSvc),
 		WorkspaceRepo: wsRepo,
 		WorkspaceH:    workspace.NewHandler(wsRepo),
-		TaskH:         task.NewHandler(taskRepo, hub),
+		TaskH:         task.NewHandlerWithHook(taskRepo, hub, NewTaskNotificationHook(notifSvc)),
 		ChatH:         chat.NewHandler(chatRepo, hub),
 		ScheduleH:     schedule.NewHandler(schedRepo, hub),
 		RealtimeH:     realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo),
 		GoogleH:       google.NewHandler(googleSvc, hub, cfg.GoogleOAuthSuccessTarget),
+		NotificationH: notifH,
+		CheckinH:      checkinH,
 		DBHealthCheck: func() error {
 			return db.Ping(ctx, gdb)
 		},
@@ -273,5 +284,99 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "accounts.google.com") {
 			t.Fatalf("google oauth url unexpected: %d %s", w.Code, w.Body.String())
 		}
+	}
+
+	// 8. Chat CRUD on Supabase PostgreSQL
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages", auth2.Data.AccessToken, map[string]string{
+		"channel": "general", "content": "Working on schema",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create message failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/messages?channel=general", auth1.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Working on schema") {
+		t.Fatalf("list messages failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 9. Shared Schedule + Automated Deadline Notifications + Idempotency
+	start := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/schedules", auth1.Data.AccessToken, map[string]any{
+		"title": "Mid-sprint Check", "starts_at": start, "ends_at": start.Add(time.Hour),
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create schedule failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Create a task due in 4 hours -> sync deadlines -> retry sync -> check unread notification -> mark read
+	dueSoon := time.Now().UTC().Add(4 * time.Hour).Truncate(time.Second)
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/tasks", auth1.Data.AccessToken, map[string]any{
+		"title": "Submit Semifinal Draft", "assignee_id": user2ID, "due_at": dueSoon,
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create due task failed: %d %s", w.Code, w.Body.String())
+	}
+	var dueTaskResp struct {
+		Data task.Task `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dueTaskResp)
+
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/notifications/sync-deadlines", auth1.Data.AccessToken, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sync deadlines failed: %d %s", w.Code, w.Body.String())
+	}
+	var sync1 struct {
+		Data notification.ProcessSummary `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &sync1)
+	if sync1.Data.NotificationsCreated != 1 {
+		t.Fatalf("expected 1 deadline notification, got %+v", sync1.Data)
+	}
+
+	// Retry sync must skip duplicate
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/notifications/sync-deadlines", auth1.Data.AccessToken, nil)
+	var sync2 struct {
+		Data notification.ProcessSummary `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &sync2)
+	if sync2.Data.NotificationsCreated != 0 || sync2.Data.DuplicatesSkipped < 1 {
+		t.Fatalf("expected retry to skip duplicate, got %+v", sync2.Data)
+	}
+
+	// 10. Task Progress Check-in + Blocker -> Coordinator Follow-up -> Notifications
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/tasks/"+dueTaskResp.Data.ID+"/checkins", auth2.Data.AccessToken, map[string]any{
+		"progress_percent": 50,
+		"note":             "Halfway done",
+		"has_blocker":      true,
+		"blocker_text":     "Need dataset sample",
+		"needs_help":       true,
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create checkin failed: %d %s", w.Code, w.Body.String())
+	}
+	var chkResp struct {
+		Data checkin.Checkin `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &chkResp)
+
+	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/checkins/blockers?status=open", auth1.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Need dataset sample") {
+		t.Fatalf("list blockers failed: %d %s", w.Code, w.Body.String())
+	}
+
+	w = doReq(http.MethodPatch, "/api/v1/workspaces/"+wsID+"/checkins/"+chkResp.Data.ID, auth1.Data.AccessToken, map[string]string{
+		"blocker_status": "resolved", "coordinator_note": "Shared sample dataset",
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"blocker_status":"resolved"`) {
+		t.Fatalf("resolve blocker failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// User2 should have unread notifications (assigned + deadline + blocker_resolved)
+	w = doReq(http.MethodGet, "/api/v1/notifications?unread_only=true", auth2.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"unread_count":`) {
+		t.Fatalf("list user2 notifications failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodPost, "/api/v1/notifications/read-all", auth2.Data.AccessToken, map[string]string{"workspace_id": wsID})
+	if w.Code != http.StatusOK {
+		t.Fatalf("read-all notifications failed: %d %s", w.Code, w.Body.String())
 	}
 }

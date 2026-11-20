@@ -13,9 +13,11 @@ import (
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
 	"github.com/0xMinomus/coora-backend/internal/chat"
+	"github.com/0xMinomus/coora-backend/internal/checkin"
 	"github.com/0xMinomus/coora-backend/internal/config"
 	"github.com/0xMinomus/coora-backend/internal/db"
 	"github.com/0xMinomus/coora-backend/internal/google"
+	"github.com/0xMinomus/coora-backend/internal/notification"
 	"github.com/0xMinomus/coora-backend/internal/realtime"
 	"github.com/0xMinomus/coora-backend/internal/schedule"
 	"github.com/0xMinomus/coora-backend/internal/server"
@@ -81,8 +83,15 @@ func main() {
 	voiceRepo := realtime.NewGormVoiceRepository(gdb)
 	rtHandler := realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo)
 
+	notifRepo := notification.NewGormRepository(gdb)
+	notifSvc := notification.NewService(notifRepo)
+	notifHandler := notification.NewHandler(notifSvc, cfg.CronSecret)
+
 	taskRepo := task.NewGormRepository(gdb)
-	taskHandler := task.NewHandler(taskRepo, hub)
+	taskHandler := task.NewHandlerWithHook(taskRepo, hub, server.NewTaskNotificationHook(notifSvc))
+
+	checkinRepo := checkin.NewGormRepository(gdb)
+	checkinHandler := checkin.NewHandler(checkinRepo, notifSvc, hub)
 
 	chatRepo := chat.NewGormRepository(gdb)
 	chatHandler := chat.NewHandler(chatRepo, hub)
@@ -111,6 +120,8 @@ func main() {
 		ScheduleH:     schedHandler,
 		RealtimeH:     rtHandler,
 		GoogleH:       googleHandler,
+		NotificationH: notifHandler,
+		CheckinH:      checkinHandler,
 		DBHealthCheck: func() error {
 			pCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()

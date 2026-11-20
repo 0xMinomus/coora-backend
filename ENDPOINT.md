@@ -123,6 +123,29 @@ Priority valid: `low`, `medium`, `high`.
 
 ---
 
+## 7A. Pusat Notifikasi & Pengingat Deadline Otomatis
+
+| Method | Path | Auth | Body / Query | Keterangan |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/notifications` | Bearer | `?workspace_id=...&unread_only=true&limit=50` | Mengembalikan `{items, unread_count}` |
+| `PATCH` | `/api/v1/notifications/:notificationId/read` | Bearer | — | Tandai satu notifikasi sudah dibaca |
+| `POST` | `/api/v1/notifications/read-all` | Bearer | `{"workspace_id"?: "..."}` | Tandai semua notifikasi sudah dibaca |
+| `POST` | `/api/v1/workspaces/:workspaceId/notifications/sync-deadlines` | Member | `?window_hours=24` | Evaluasi deadline mendekati/terlambat & reminder jatuh tempo (idempoten, skip task `completed`) |
+| `POST` | `/api/v1/internal/reminders/process` | `X-Cron-Secret` | — | Endpoint cron global (cocok untuk Vercel Cron) |
+
+---
+
+## 7B. Task Progress Check-ins & Blocker Tracking
+
+| Method | Path | Role | Body / Query | Keterangan |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/workspaces/:workspaceId/tasks/:taskId/checkins` | Member | — | Riwayat check-in progres & hambatan untuk tugas |
+| `POST` | `/api/v1/workspaces/:workspaceId/tasks/:taskId/checkins` | Member | `{"progress_percent":0..100,"note","has_blocker":bool,"blocker_text","needs_help":bool}` | Jika `has_blocker`/`needs_help`, otomatis berstatus `open` & kirim notifikasi `blocker_reported` |
+| `GET` | `/api/v1/workspaces/:workspaceId/checkins/blockers` | Member | `?status=open\|acknowledged\|resolved\|all` | Daftar tugas bermasalah/butuh bantuan di workspace |
+| `PATCH` | `/api/v1/workspaces/:workspaceId/checkins/:checkinId` | Owner | `{"blocker_status":"open\|acknowledged\|resolved","coordinator_note"}` | Tindak lanjut & resolusi hambatan; kirim notifikasi `blocker_resolved` |
+
+---
+
 ## 8. Real-time: WebSocket & LiveKit Voice *(TODO / Non-Vercel Deployment)*
 
 > **Catatan Infrastruktur**: Endpoint WebSocket & LiveKit di bawah sudah di-scaffold pada Go server, namun ditandai **TODO / bukan prioritas tahap awal** karena memerlukan hosting stateful (bukan serverless Vercel). Fitur REST inti (Auth, Workspace, Kanban, Chat history, Schedule, Google Docs link/embed) tetap berjalan penuh secara stateless.

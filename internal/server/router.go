@@ -6,9 +6,11 @@ import (
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
 	"github.com/0xMinomus/coora-backend/internal/chat"
+	"github.com/0xMinomus/coora-backend/internal/checkin"
 	"github.com/0xMinomus/coora-backend/internal/config"
 	"github.com/0xMinomus/coora-backend/internal/google"
 	"github.com/0xMinomus/coora-backend/internal/httputil"
+	"github.com/0xMinomus/coora-backend/internal/notification"
 	"github.com/0xMinomus/coora-backend/internal/realtime"
 	"github.com/0xMinomus/coora-backend/internal/schedule"
 	"github.com/0xMinomus/coora-backend/internal/task"
@@ -27,6 +29,8 @@ type Deps struct {
 	ScheduleH     *schedule.Handler
 	RealtimeH     *realtime.Handler
 	GoogleH       *google.Handler
+	NotificationH *notification.Handler
+	CheckinH      *checkin.Handler
 	DBHealthCheck func() error
 }
 
@@ -59,9 +63,15 @@ func NewRouter(d Deps) *gin.Engine {
 	d.AuthHandler.RegisterRoutes(api, authMW)
 	d.GoogleH.RegisterRoutes(api, authMW)
 	d.RealtimeH.RegisterWSRoute(api)
+	if d.NotificationH != nil {
+		d.NotificationH.RegisterCronRoutes(api)
+	}
 
 	protected := api.Group("", authMW)
 	d.WorkspaceH.RegisterRootRoutes(protected)
+	if d.NotificationH != nil {
+		d.NotificationH.RegisterUserRoutes(protected)
+	}
 
 	wsGroup := protected.Group("/workspaces/:workspaceId", workspace.RequireMember(d.WorkspaceRepo))
 	d.WorkspaceH.RegisterWorkspaceRoutes(wsGroup)
@@ -70,6 +80,12 @@ func NewRouter(d Deps) *gin.Engine {
 	d.ScheduleH.RegisterRoutes(wsGroup)
 	d.RealtimeH.RegisterVoiceRoutes(wsGroup)
 	d.GoogleH.RegisterWorkspaceRoutes(wsGroup)
+	if d.NotificationH != nil {
+		d.NotificationH.RegisterWorkspaceRoutes(wsGroup)
+	}
+	if d.CheckinH != nil {
+		d.CheckinH.RegisterRoutes(wsGroup)
+	}
 
 	return r
 }
