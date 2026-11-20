@@ -36,21 +36,21 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := db.ConnectPool(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
+	gdb, err := db.ConnectGORM(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
 	if err != nil {
 		log.Fatalf("postgres connect: %v", err)
 	}
-	defer pool.Close()
+	defer func() { _ = db.Close(gdb) }()
 
 	if *autoMigrate {
 		migURL := cfg.DirectURL
 		if migURL != "" && migURL != cfg.DatabaseURL {
-			migPool, err := db.ConnectPool(ctx, migURL, false)
+			migDB, err := db.ConnectGORM(ctx, migURL, false)
 			if err != nil {
 				log.Fatalf("migration connect: %v", err)
 			}
-			applied, err := db.ApplyUpMigrations(ctx, migPool, migrations.FS)
-			migPool.Close()
+			applied, err := db.ApplyUpMigrations(ctx, migDB, migrations.FS)
+			_ = db.Close(migDB)
 			if err != nil {
 				log.Fatalf("migrations: %v", err)
 			}
@@ -58,7 +58,7 @@ func main() {
 				log.Printf("applied migrations: %v", applied)
 			}
 		} else {
-			applied, err := db.ApplyUpMigrations(ctx, pool, migrations.FS)
+			applied, err := db.ApplyUpMigrations(ctx, gdb, migrations.FS)
 			if err != nil {
 				log.Fatalf("migrations: %v", err)
 			}
@@ -69,28 +69,28 @@ func main() {
 	}
 
 	tokenMgr := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
-	authRepo := auth.NewPostgresRepository(pool)
+	authRepo := auth.NewGormRepository(gdb)
 	authSvc := auth.NewService(authRepo, tokenMgr)
 	authHandler := auth.NewHandler(authSvc)
 
-	wsRepo := workspace.NewPostgresRepository(pool)
+	wsRepo := workspace.NewGormRepository(gdb)
 	wsHandler := workspace.NewHandler(wsRepo)
 
 	hub := realtime.NewHub()
 	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
-	voiceRepo := realtime.NewPostgresVoiceRepository(pool)
+	voiceRepo := realtime.NewGormVoiceRepository(gdb)
 	rtHandler := realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo)
 
-	taskRepo := task.NewPostgresRepository(pool)
+	taskRepo := task.NewGormRepository(gdb)
 	taskHandler := task.NewHandler(taskRepo, hub)
 
-	chatRepo := chat.NewPostgresRepository(pool)
+	chatRepo := chat.NewGormRepository(gdb)
 	chatHandler := chat.NewHandler(chatRepo, hub)
 
-	schedRepo := schedule.NewPostgresRepository(pool)
+	schedRepo := schedule.NewGormRepository(gdb)
 	schedHandler := schedule.NewHandler(schedRepo, hub)
 
-	googleRepo := google.NewPostgresRepository(pool)
+	googleRepo := google.NewGormRepository(gdb)
 	googleSvc := google.NewService(google.ServiceConfig{
 		ClientID:     cfg.GoogleClientID,
 		ClientSecret: cfg.GoogleClientSecret,
@@ -114,7 +114,7 @@ func main() {
 		DBHealthCheck: func() error {
 			pCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			return pool.Ping(pCtx)
+			return db.Ping(pCtx, gdb)
 		},
 	})
 

@@ -6,8 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
 type Repository interface {
@@ -17,115 +16,120 @@ type Repository interface {
 	Delete(ctx context.Context, workspaceID, messageID, senderID string) error
 }
 
-type PostgresRepository struct {
-	pool *pgxpool.Pool
+type messageRow struct {
+	ID          string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	WorkspaceID string     `gorm:"column:workspace_id"`
+	Channel     string     `gorm:"column:channel"`
+	SenderID    string     `gorm:"column:sender_id"`
+	Content     string     `gorm:"column:content"`
+	ReplyToID   *string    `gorm:"column:reply_to_id"`
+	CreatedAt   time.Time  `gorm:"column:created_at"`
+	EditedAt    *time.Time `gorm:"column:edited_at"`
 }
 
-func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
-	return &PostgresRepository{pool: pool}
+func (messageRow) TableName() string { return "messages" }
+
+type GormRepository struct {
+	db *gorm.DB
 }
 
-func (r *PostgresRepository) List(ctx context.Context, workspaceID, channel string, limit int, before *time.Time) ([]Message, error) {
+func NewGormRepository(db *gorm.DB) *GormRepository {
+	return &GormRepository{db: db}
+}
+
+func (r *GormRepository) List(ctx context.Context, workspaceID, channel string, limit int, before *time.Time) ([]Message, error) {
 	if channel == "" {
 		channel = "general"
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	query := `
-		SELECT m.id, m.workspace_id, m.channel, m.sender_id, u.display_name, m.content, m.reply_to_id, m.created_at, m.edited_at
-		FROM messages m
-		JOIN users u ON u.id = m.sender_id
-		WHERE m.workspace_id = $1 AND m.channel = $2
-	`
-	args := []any{workspaceID, channel}
+	q := r.db.WithContext(ctx).
+		Table("messages AS m").
+		Select("m.id, m.workspace_id, m.channel, m.sender_id, u.display_name AS sender_name, m.content, m.reply_to_id, m.created_at, m.edited_at").
+		Joins("JOIN users u ON u.id = m.sender_id").
+		Where("m.workspace_id = ? AND m.channel = ?", workspaceID, channel)
 	if before != nil {
-		query += ` AND m.created_at < $3 ORDER BY m.created_at DESC LIMIT $4`
-		args = append(args, *before, limit)
-	} else {
-		query += ` ORDER BY m.created_at DESC LIMIT $3`
-		args = append(args, limit)
+		q = q.Where("m.created_at < ?", *before)
 	}
-
-	rows, err := r.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	out := []Message{}
-	for rows.Next() {
-		var m Message
-		if err := rows.Scan(&m.ID, &m.WorkspaceID, &m.Channel, &m.SenderID, &m.SenderName, &m.Content, &m.ReplyToID, &m.CreatedAt, &m.EditedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	err := q.Order("m.created_at DESC").Limit(limit).Scan(&out).Error
+	return out, err
 }
 
-func (r *PostgresRepository) Create(ctx context.Context, workspaceID, channel, senderID, content string, replyToID *string) (Message, error) {
+func (r *GormRepository) Create(ctx context.Context, workspaceID, channel, senderID, content string, replyToID *string) (Message, error) {
 	if channel == "" {
 		channel = "general"
 	}
-	var m Message
-	err := r.pool.QueryRow(ctx, `
-		WITH inserted AS (
-			INSERT INTO messages (workspace_id, channel, sender_id, content, reply_to_id)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, workspace_id, channel, sender_id, content, reply_to_id, created_at, edited_at
-		)
-		SELECT i.id, i.workspace_id, i.channel, i.sender_id, u.display_name, i.content, i.reply_to_id, i.created_at, i.edited_at
-		FROM inserted i
-		JOIN users u ON u.id = i.sender_id
-	`, workspaceID, channel, senderID, strings.TrimSpace(content), replyToID).Scan(
-		&m.ID, &m.WorkspaceID, &m.Channel, &m.SenderID, &m.SenderName, &m.Content, &m.ReplyToID, &m.CreatedAt, &m.EditedAt,
-	)
-	return m, err
+	row := messageRow{
+		WorkspaceID: workspaceID,
+		Channel:     channel,
+		SenderID:    senderID,
+		Content:     strings.TrimSpace(content),
+		ReplyToID:   replyToID,
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return Message{}, err
+	}
+	return r.getWithSender(ctx, workspaceID, row.ID)
 }
 
-func (r *PostgresRepository) Update(ctx context.Context, workspaceID, messageID, senderID, content string) (Message, error) {
-	var owner string
-	err := r.pool.QueryRow(ctx, `SELECT sender_id FROM messages WHERE workspace_id = $1 AND id = $2`, workspaceID, messageID).Scan(&owner)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) Update(ctx context.Context, workspaceID, messageID, senderID, content string) (Message, error) {
+	var existing messageRow
+	err := r.db.WithContext(ctx).
+		Select("id, sender_id").
+		Where("workspace_id = ? AND id = ?", workspaceID, messageID).
+		First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Message{}, ErrMessageNotFound
 	}
 	if err != nil {
 		return Message{}, err
 	}
-	if owner != senderID {
+	if existing.SenderID != senderID {
 		return Message{}, ErrForbidden
 	}
 
-	var m Message
-	err = r.pool.QueryRow(ctx, `
-		WITH updated AS (
-			UPDATE messages
-			SET content = $3, edited_at = NOW()
-			WHERE workspace_id = $1 AND id = $2
-			RETURNING id, workspace_id, channel, sender_id, content, reply_to_id, created_at, edited_at
-		)
-		SELECT u2.id, u2.workspace_id, u2.channel, u2.sender_id, usr.display_name, u2.content, u2.reply_to_id, u2.created_at, u2.edited_at
-		FROM updated u2
-		JOIN users usr ON usr.id = u2.sender_id
-	`, workspaceID, messageID, strings.TrimSpace(content)).Scan(
-		&m.ID, &m.WorkspaceID, &m.Channel, &m.SenderID, &m.SenderName, &m.Content, &m.ReplyToID, &m.CreatedAt, &m.EditedAt,
-	)
-	return m, err
+	if err := r.db.WithContext(ctx).
+		Model(&messageRow{}).
+		Where("workspace_id = ? AND id = ?", workspaceID, messageID).
+		Updates(map[string]any{
+			"content":   strings.TrimSpace(content),
+			"edited_at": gorm.Expr("NOW()"),
+		}).Error; err != nil {
+		return Message{}, err
+	}
+	return r.getWithSender(ctx, workspaceID, messageID)
 }
 
-func (r *PostgresRepository) Delete(ctx context.Context, workspaceID, messageID, senderID string) error {
-	var owner string
-	err := r.pool.QueryRow(ctx, `SELECT sender_id FROM messages WHERE workspace_id = $1 AND id = $2`, workspaceID, messageID).Scan(&owner)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) Delete(ctx context.Context, workspaceID, messageID, senderID string) error {
+	var existing messageRow
+	err := r.db.WithContext(ctx).
+		Select("id, sender_id").
+		Where("workspace_id = ? AND id = ?", workspaceID, messageID).
+		First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrMessageNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if owner != senderID {
+	if existing.SenderID != senderID {
 		return ErrForbidden
 	}
-	_, err = r.pool.Exec(ctx, `DELETE FROM messages WHERE workspace_id = $1 AND id = $2`, workspaceID, messageID)
-	return err
+	return r.db.WithContext(ctx).
+		Where("workspace_id = ? AND id = ?", workspaceID, messageID).
+		Delete(&messageRow{}).Error
+}
+
+func (r *GormRepository) getWithSender(ctx context.Context, workspaceID, messageID string) (Message, error) {
+	var m Message
+	err := r.db.WithContext(ctx).
+		Table("messages AS m").
+		Select("m.id, m.workspace_id, m.channel, m.sender_id, u.display_name AS sender_name, m.content, m.reply_to_id, m.created_at, m.edited_at").
+		Joins("JOIN users u ON u.id = m.sender_id").
+		Where("m.workspace_id = ? AND m.id = ?", workspaceID, messageID).
+		Limit(1).
+		Scan(&m).Error
+	return m, err
 }

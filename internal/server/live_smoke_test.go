@@ -40,23 +40,23 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	pool, err := db.ConnectPool(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
+	gdb, err := db.ConnectGORM(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
 	if err != nil {
-		t.Fatalf("db.ConnectPool (transaction pooler): %v", err)
+		t.Fatalf("db.ConnectGORM (transaction pooler): %v", err)
 	}
-	defer pool.Close()
+	defer func() { _ = db.Close(gdb) }()
 
 	tokenMgr := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
-	authRepo := auth.NewPostgresRepository(pool)
+	authRepo := auth.NewGormRepository(gdb)
 	authSvc := auth.NewService(authRepo, tokenMgr)
-	wsRepo := workspace.NewPostgresRepository(pool)
+	wsRepo := workspace.NewGormRepository(gdb)
 	hub := realtime.NewHub()
 	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
-	voiceRepo := realtime.NewPostgresVoiceRepository(pool)
-	taskRepo := task.NewPostgresRepository(pool)
-	chatRepo := chat.NewPostgresRepository(pool)
-	schedRepo := schedule.NewPostgresRepository(pool)
-	googleRepo := google.NewPostgresRepository(pool)
+	voiceRepo := realtime.NewGormVoiceRepository(gdb)
+	taskRepo := task.NewGormRepository(gdb)
+	chatRepo := chat.NewGormRepository(gdb)
+	schedRepo := schedule.NewGormRepository(gdb)
+	googleRepo := google.NewGormRepository(gdb)
 	googleSvc := google.NewService(google.ServiceConfig{
 		ClientID:     cfg.GoogleClientID,
 		ClientSecret: cfg.GoogleClientSecret,
@@ -77,7 +77,7 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		RealtimeH:     realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo),
 		GoogleH:       google.NewHandler(googleSvc, hub, cfg.GoogleOAuthSuccessTarget),
 		DBHealthCheck: func() error {
-			return pool.Ping(ctx)
+			return db.Ping(ctx, gdb)
 		},
 	})
 
@@ -110,13 +110,13 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanCancel()
 		if wsID != "" {
-			_, _ = pool.Exec(cleanCtx, `DELETE FROM workspaces WHERE id = $1`, wsID)
+			_ = gdb.WithContext(cleanCtx).Exec(`DELETE FROM workspaces WHERE id = ?`, wsID).Error
 		}
 		if user1ID != "" {
-			_, _ = pool.Exec(cleanCtx, `DELETE FROM users WHERE id = $1`, user1ID)
+			_ = gdb.WithContext(cleanCtx).Exec(`DELETE FROM users WHERE id = ?`, user1ID).Error
 		}
 		if user2ID != "" {
-			_, _ = pool.Exec(cleanCtx, `DELETE FROM users WHERE id = $1`, user2ID)
+			_ = gdb.WithContext(cleanCtx).Exec(`DELETE FROM users WHERE id = ?`, user2ID).Error
 		}
 	})
 
@@ -260,6 +260,18 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	for _, l := range linksResp.Data {
 		if l.EmbedURL == "" || l.PreviewURL == "" || l.WebViewURL == "" {
 			t.Fatalf("expected embed_url, preview_url, web_view_url populated: %+v", l)
+		}
+	}
+
+	// 7. Verify Google OAuth config/status/URL generation if configured in .env
+	if cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "" {
+		w = doReq(http.MethodGet, "/api/v1/google/oauth/status", auth1.Data.AccessToken, nil)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"configured":true`) {
+			t.Fatalf("google oauth status unexpected: %d %s", w.Code, w.Body.String())
+		}
+		w = doReq(http.MethodGet, "/api/v1/google/oauth/url", auth1.Data.AccessToken, nil)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "accounts.google.com") {
+			t.Fatalf("google oauth url unexpected: %d %s", w.Code, w.Body.String())
 		}
 	}
 }

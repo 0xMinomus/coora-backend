@@ -7,8 +7,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
 var ErrLiveKitNotConfigured = errors.New("livekit is not configured")
@@ -87,14 +86,16 @@ func WorkspaceRoomName(workspaceID string) string {
 }
 
 type VoiceSession struct {
-	ID          string     `json:"id"`
-	WorkspaceID string     `json:"workspace_id"`
-	RoomName    string     `json:"room_name"`
-	Status      string     `json:"status"`
-	StartedBy   string     `json:"started_by"`
-	StartedAt   time.Time  `json:"started_at"`
-	EndedAt     *time.Time `json:"ended_at,omitempty"`
+	ID          string     `json:"id" gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	WorkspaceID string     `json:"workspace_id" gorm:"column:workspace_id"`
+	RoomName    string     `json:"room_name" gorm:"column:room_name"`
+	Status      string     `json:"status" gorm:"column:status"`
+	StartedBy   string     `json:"started_by" gorm:"column:started_by"`
+	StartedAt   time.Time  `json:"started_at" gorm:"column:started_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty" gorm:"column:ended_at"`
 }
+
+func (VoiceSession) TableName() string { return "voice_sessions" }
 
 type VoiceRepository interface {
 	EnsureActiveSession(ctx context.Context, workspaceID, roomName, startedBy string) (VoiceSession, error)
@@ -102,15 +103,15 @@ type VoiceRepository interface {
 	EndActiveSessions(ctx context.Context, workspaceID string) error
 }
 
-type PostgresVoiceRepository struct {
-	pool *pgxpool.Pool
+type GormVoiceRepository struct {
+	db *gorm.DB
 }
 
-func NewPostgresVoiceRepository(pool *pgxpool.Pool) *PostgresVoiceRepository {
-	return &PostgresVoiceRepository{pool: pool}
+func NewGormVoiceRepository(db *gorm.DB) *GormVoiceRepository {
+	return &GormVoiceRepository{db: db}
 }
 
-func (r *PostgresVoiceRepository) EnsureActiveSession(ctx context.Context, workspaceID, roomName, startedBy string) (VoiceSession, error) {
+func (r *GormVoiceRepository) EnsureActiveSession(ctx context.Context, workspaceID, roomName, startedBy string) (VoiceSession, error) {
 	existing, err := r.GetActiveSession(ctx, workspaceID)
 	if err != nil {
 		return VoiceSession{}, err
@@ -118,29 +119,25 @@ func (r *PostgresVoiceRepository) EnsureActiveSession(ctx context.Context, works
 	if existing != nil {
 		return *existing, nil
 	}
-	var vs VoiceSession
-	err = r.pool.QueryRow(ctx, `
-		INSERT INTO voice_sessions (workspace_id, room_name, status, started_by)
-		VALUES ($1, $2, 'active', $3)
-		RETURNING id, workspace_id, room_name, status, started_by, started_at, ended_at
-	`, workspaceID, roomName, startedBy).Scan(
-		&vs.ID, &vs.WorkspaceID, &vs.RoomName, &vs.Status, &vs.StartedBy, &vs.StartedAt, &vs.EndedAt,
-	)
-	return vs, err
+	vs := VoiceSession{
+		WorkspaceID: workspaceID,
+		RoomName:    roomName,
+		Status:      "active",
+		StartedBy:   startedBy,
+	}
+	if err := r.db.WithContext(ctx).Create(&vs).Error; err != nil {
+		return VoiceSession{}, err
+	}
+	return vs, nil
 }
 
-func (r *PostgresVoiceRepository) GetActiveSession(ctx context.Context, workspaceID string) (*VoiceSession, error) {
+func (r *GormVoiceRepository) GetActiveSession(ctx context.Context, workspaceID string) (*VoiceSession, error) {
 	var vs VoiceSession
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, workspace_id, room_name, status, started_by, started_at, ended_at
-		FROM voice_sessions
-		WHERE workspace_id = $1 AND status = 'active'
-		ORDER BY started_at DESC
-		LIMIT 1
-	`, workspaceID).Scan(
-		&vs.ID, &vs.WorkspaceID, &vs.RoomName, &vs.Status, &vs.StartedBy, &vs.StartedAt, &vs.EndedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err := r.db.WithContext(ctx).
+		Where("workspace_id = ? AND status = 'active'", workspaceID).
+		Order("started_at DESC").
+		First(&vs).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -149,11 +146,12 @@ func (r *PostgresVoiceRepository) GetActiveSession(ctx context.Context, workspac
 	return &vs, nil
 }
 
-func (r *PostgresVoiceRepository) EndActiveSessions(ctx context.Context, workspaceID string) error {
-	_, err := r.pool.Exec(ctx, `
-		UPDATE voice_sessions
-		SET status = 'ended', ended_at = NOW()
-		WHERE workspace_id = $1 AND status = 'active'
-	`, workspaceID)
-	return err
+func (r *GormVoiceRepository) EndActiveSessions(ctx context.Context, workspaceID string) error {
+	return r.db.WithContext(ctx).
+		Model(&VoiceSession{}).
+		Where("workspace_id = ? AND status = 'active'", workspaceID).
+		Updates(map[string]any{
+			"status":   "ended",
+			"ended_at": gorm.Expr("NOW()"),
+		}).Error
 }

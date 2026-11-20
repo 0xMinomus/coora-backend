@@ -6,8 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
 type Repository interface {
@@ -25,58 +24,114 @@ type Repository interface {
 	UpdateReminderStatus(ctx context.Context, workspaceID, reminderID, status string) (Reminder, error)
 }
 
-type PostgresRepository struct {
-	pool *pgxpool.Pool
+type scheduleRow struct {
+	ID             string    `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	WorkspaceID    string    `gorm:"column:workspace_id"`
+	Title          string    `gorm:"column:title"`
+	Description    string    `gorm:"column:description"`
+	StartsAt       time.Time `gorm:"column:starts_at"`
+	EndsAt         time.Time `gorm:"column:ends_at"`
+	LocationOrLink string    `gorm:"column:location_or_link"`
+	CreatedBy      string    `gorm:"column:created_by"`
+	CreatedAt      time.Time `gorm:"column:created_at"`
+	UpdatedAt      time.Time `gorm:"column:updated_at"`
 }
 
-func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
-	return &PostgresRepository{pool: pool}
+func (scheduleRow) TableName() string { return "schedules" }
+
+func (r scheduleRow) toDomain() Schedule {
+	return Schedule{
+		ID:             r.ID,
+		WorkspaceID:    r.WorkspaceID,
+		Title:          r.Title,
+		Description:    r.Description,
+		StartsAt:       r.StartsAt,
+		EndsAt:         r.EndsAt,
+		LocationOrLink: r.LocationOrLink,
+		CreatedBy:      r.CreatedBy,
+		CreatedAt:      r.CreatedAt,
+		UpdatedAt:      r.UpdatedAt,
+	}
 }
 
-func (r *PostgresRepository) ListSchedules(ctx context.Context, workspaceID string) ([]Schedule, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, workspace_id, title, description, starts_at, ends_at, location_or_link, created_by, created_at, updated_at
-		FROM schedules
-		WHERE workspace_id = $1
-		ORDER BY starts_at ASC
-	`, workspaceID)
-	if err != nil {
+type availabilityRow struct {
+	ID          string    `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	WorkspaceID string    `gorm:"column:workspace_id"`
+	UserID      string    `gorm:"column:user_id"`
+	SlotStart   time.Time `gorm:"column:slot_start"`
+	SlotEnd     time.Time `gorm:"column:slot_end"`
+	Status      string    `gorm:"column:status"`
+	CreatedAt   time.Time `gorm:"column:created_at"`
+}
+
+func (availabilityRow) TableName() string { return "schedule_availabilities" }
+
+type reminderRow struct {
+	ID             string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	WorkspaceID    string     `gorm:"column:workspace_id"`
+	TargetType     string     `gorm:"column:target_type"`
+	TargetID       string     `gorm:"column:target_id"`
+	RemindAt       time.Time  `gorm:"column:remind_at"`
+	DeliveryStatus string     `gorm:"column:delivery_status"`
+	SentAt         *time.Time `gorm:"column:sent_at"`
+	CreatedAt      time.Time  `gorm:"column:created_at"`
+}
+
+func (reminderRow) TableName() string { return "reminders" }
+
+func (r reminderRow) toDomain() Reminder {
+	return Reminder{
+		ID:             r.ID,
+		WorkspaceID:    r.WorkspaceID,
+		TargetType:     r.TargetType,
+		TargetID:       r.TargetID,
+		RemindAt:       r.RemindAt,
+		DeliveryStatus: r.DeliveryStatus,
+		SentAt:         r.SentAt,
+		CreatedAt:      r.CreatedAt,
+	}
+}
+
+type GormRepository struct {
+	db *gorm.DB
+}
+
+func NewGormRepository(db *gorm.DB) *GormRepository {
+	return &GormRepository{db: db}
+}
+
+func (r *GormRepository) ListSchedules(ctx context.Context, workspaceID string) ([]Schedule, error) {
+	var rows []scheduleRow
+	if err := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("starts_at ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	out := []Schedule{}
-	for rows.Next() {
-		var s Schedule
-		if err := rows.Scan(&s.ID, &s.WorkspaceID, &s.Title, &s.Description, &s.StartsAt, &s.EndsAt, &s.LocationOrLink, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
+	out := make([]Schedule, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.toDomain())
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-func (r *PostgresRepository) CreateSchedule(ctx context.Context, workspaceID, createdBy, title, description, location string, startsAt, endsAt time.Time) (Schedule, error) {
-	var s Schedule
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO schedules (workspace_id, title, description, starts_at, ends_at, location_or_link, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, workspace_id, title, description, starts_at, ends_at, location_or_link, created_by, created_at, updated_at
-	`, workspaceID, strings.TrimSpace(title), strings.TrimSpace(description), startsAt.UTC(), endsAt.UTC(), strings.TrimSpace(location), createdBy).Scan(
-		&s.ID, &s.WorkspaceID, &s.Title, &s.Description, &s.StartsAt, &s.EndsAt, &s.LocationOrLink, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt,
-	)
-	return s, err
+func (r *GormRepository) CreateSchedule(ctx context.Context, workspaceID, createdBy, title, description, location string, startsAt, endsAt time.Time) (Schedule, error) {
+	row := scheduleRow{
+		WorkspaceID:    workspaceID,
+		Title:          strings.TrimSpace(title),
+		Description:    strings.TrimSpace(description),
+		StartsAt:       startsAt.UTC(),
+		EndsAt:         endsAt.UTC(),
+		LocationOrLink: strings.TrimSpace(location),
+		CreatedBy:      createdBy,
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return Schedule{}, err
+	}
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) UpdateSchedule(ctx context.Context, workspaceID, scheduleID string, title, description, location *string, startsAt, endsAt *time.Time) (Schedule, error) {
-	var cur Schedule
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, workspace_id, title, description, starts_at, ends_at, location_or_link, created_by, created_at, updated_at
-		FROM schedules WHERE workspace_id = $1 AND id = $2
-	`, workspaceID, scheduleID).Scan(
-		&cur.ID, &cur.WorkspaceID, &cur.Title, &cur.Description, &cur.StartsAt, &cur.EndsAt, &cur.LocationOrLink, &cur.CreatedBy, &cur.CreatedAt, &cur.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) UpdateSchedule(ctx context.Context, workspaceID, scheduleID string, title, description, location *string, startsAt, endsAt *time.Time) (Schedule, error) {
+	var row scheduleRow
+	err := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, scheduleID).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Schedule{}, ErrScheduleNotFound
 	}
 	if err != nil {
@@ -84,153 +139,148 @@ func (r *PostgresRepository) UpdateSchedule(ctx context.Context, workspaceID, sc
 	}
 
 	if title != nil {
-		cur.Title = strings.TrimSpace(*title)
+		row.Title = strings.TrimSpace(*title)
 	}
 	if description != nil {
-		cur.Description = strings.TrimSpace(*description)
+		row.Description = strings.TrimSpace(*description)
 	}
 	if location != nil {
-		cur.LocationOrLink = strings.TrimSpace(*location)
+		row.LocationOrLink = strings.TrimSpace(*location)
 	}
 	if startsAt != nil {
-		cur.StartsAt = startsAt.UTC()
+		row.StartsAt = startsAt.UTC()
 	}
 	if endsAt != nil {
-		cur.EndsAt = endsAt.UTC()
+		row.EndsAt = endsAt.UTC()
 	}
-	if !cur.EndsAt.After(cur.StartsAt) {
+	if !row.EndsAt.After(row.StartsAt) {
 		return Schedule{}, ErrInvalidTimeRange
 	}
 
-	var updated Schedule
-	err = r.pool.QueryRow(ctx, `
-		UPDATE schedules
-		SET title = $3, description = $4, starts_at = $5, ends_at = $6, location_or_link = $7, updated_at = NOW()
-		WHERE workspace_id = $1 AND id = $2
-		RETURNING id, workspace_id, title, description, starts_at, ends_at, location_or_link, created_by, created_at, updated_at
-	`, workspaceID, scheduleID, cur.Title, cur.Description, cur.StartsAt, cur.EndsAt, cur.LocationOrLink).Scan(
-		&updated.ID, &updated.WorkspaceID, &updated.Title, &updated.Description, &updated.StartsAt, &updated.EndsAt, &updated.LocationOrLink, &updated.CreatedBy, &updated.CreatedAt, &updated.UpdatedAt,
-	)
-	return updated, err
+	if err := r.db.WithContext(ctx).Model(&scheduleRow{}).
+		Where("workspace_id = ? AND id = ?", workspaceID, scheduleID).
+		Updates(map[string]any{
+			"title":            row.Title,
+			"description":      row.Description,
+			"starts_at":        row.StartsAt,
+			"ends_at":          row.EndsAt,
+			"location_or_link": row.LocationOrLink,
+			"updated_at":       gorm.Expr("NOW()"),
+		}).Error; err != nil {
+		return Schedule{}, err
+	}
+	if err := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, scheduleID).First(&row).Error; err != nil {
+		return Schedule{}, err
+	}
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) DeleteSchedule(ctx context.Context, workspaceID, scheduleID string) error {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM schedules WHERE workspace_id = $1 AND id = $2`, workspaceID, scheduleID)
-	if err != nil {
-		return err
+func (r *GormRepository) DeleteSchedule(ctx context.Context, workspaceID, scheduleID string) error {
+	res := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, scheduleID).Delete(&scheduleRow{})
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return ErrScheduleNotFound
 	}
 	return nil
 }
 
-func (r *PostgresRepository) ListAvailabilities(ctx context.Context, workspaceID string) ([]Availability, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT sa.id, sa.workspace_id, sa.user_id, u.display_name, sa.slot_start, sa.slot_end, sa.status, sa.created_at
-		FROM schedule_availabilities sa
-		JOIN users u ON u.id = sa.user_id
-		WHERE sa.workspace_id = $1
-		ORDER BY sa.slot_start ASC
-	`, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
+func (r *GormRepository) ListAvailabilities(ctx context.Context, workspaceID string) ([]Availability, error) {
 	out := []Availability{}
-	for rows.Next() {
-		var a Availability
-		if err := rows.Scan(&a.ID, &a.WorkspaceID, &a.UserID, &a.UserName, &a.SlotStart, &a.SlotEnd, &a.Status, &a.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	err := r.db.WithContext(ctx).
+		Table("schedule_availabilities AS sa").
+		Select("sa.id, sa.workspace_id, sa.user_id, u.display_name AS user_name, sa.slot_start, sa.slot_end, sa.status, sa.created_at").
+		Joins("JOIN users u ON u.id = sa.user_id").
+		Where("sa.workspace_id = ?", workspaceID).
+		Order("sa.slot_start ASC").
+		Scan(&out).Error
+	return out, err
 }
 
-func (r *PostgresRepository) CreateAvailability(ctx context.Context, workspaceID, userID string, start, end time.Time, status string) (Availability, error) {
+func (r *GormRepository) CreateAvailability(ctx context.Context, workspaceID, userID string, start, end time.Time, status string) (Availability, error) {
 	if status == "" {
 		status = "available"
 	}
-	var a Availability
-	err := r.pool.QueryRow(ctx, `
-		WITH inserted AS (
-			INSERT INTO schedule_availabilities (workspace_id, user_id, slot_start, slot_end, status)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, workspace_id, user_id, slot_start, slot_end, status, created_at
-		)
-		SELECT i.id, i.workspace_id, i.user_id, u.display_name, i.slot_start, i.slot_end, i.status, i.created_at
-		FROM inserted i
-		JOIN users u ON u.id = i.user_id
-	`, workspaceID, userID, start.UTC(), end.UTC(), status).Scan(
-		&a.ID, &a.WorkspaceID, &a.UserID, &a.UserName, &a.SlotStart, &a.SlotEnd, &a.Status, &a.CreatedAt,
-	)
-	return a, err
+	row := availabilityRow{
+		WorkspaceID: workspaceID,
+		UserID:      userID,
+		SlotStart:   start.UTC(),
+		SlotEnd:     end.UTC(),
+		Status:      status,
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return Availability{}, err
+	}
+	var out Availability
+	err := r.db.WithContext(ctx).
+		Table("schedule_availabilities AS sa").
+		Select("sa.id, sa.workspace_id, sa.user_id, u.display_name AS user_name, sa.slot_start, sa.slot_end, sa.status, sa.created_at").
+		Joins("JOIN users u ON u.id = sa.user_id").
+		Where("sa.id = ?", row.ID).
+		Limit(1).
+		Scan(&out).Error
+	return out, err
 }
 
-func (r *PostgresRepository) DeleteAvailability(ctx context.Context, workspaceID, availID, userID string) error {
-	tag, err := r.pool.Exec(ctx, `
-		DELETE FROM schedule_availabilities
-		WHERE workspace_id = $1 AND id = $2 AND user_id = $3
-	`, workspaceID, availID, userID)
-	if err != nil {
-		return err
+func (r *GormRepository) DeleteAvailability(ctx context.Context, workspaceID, availID, userID string) error {
+	res := r.db.WithContext(ctx).
+		Where("workspace_id = ? AND id = ? AND user_id = ?", workspaceID, availID, userID).
+		Delete(&availabilityRow{})
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return ErrAvailabilityNotFound
 	}
 	return nil
 }
 
-func (r *PostgresRepository) ListReminders(ctx context.Context, workspaceID string) ([]Reminder, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, workspace_id, target_type, target_id, remind_at, delivery_status, sent_at, created_at
-		FROM reminders
-		WHERE workspace_id = $1
-		ORDER BY remind_at ASC
-	`, workspaceID)
-	if err != nil {
+func (r *GormRepository) ListReminders(ctx context.Context, workspaceID string) ([]Reminder, error) {
+	var rows []reminderRow
+	if err := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("remind_at ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	out := []Reminder{}
-	for rows.Next() {
-		var rm Reminder
-		if err := rows.Scan(&rm.ID, &rm.WorkspaceID, &rm.TargetType, &rm.TargetID, &rm.RemindAt, &rm.DeliveryStatus, &rm.SentAt, &rm.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, rm)
+	out := make([]Reminder, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.toDomain())
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-func (r *PostgresRepository) CreateReminder(ctx context.Context, workspaceID, targetType, targetID string, remindAt time.Time) (Reminder, error) {
-	var rm Reminder
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO reminders (workspace_id, target_type, target_id, remind_at)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, workspace_id, target_type, target_id, remind_at, delivery_status, sent_at, created_at
-	`, workspaceID, targetType, targetID, remindAt.UTC()).Scan(
-		&rm.ID, &rm.WorkspaceID, &rm.TargetType, &rm.TargetID, &rm.RemindAt, &rm.DeliveryStatus, &rm.SentAt, &rm.CreatedAt,
-	)
-	return rm, err
+func (r *GormRepository) CreateReminder(ctx context.Context, workspaceID, targetType, targetID string, remindAt time.Time) (Reminder, error) {
+	row := reminderRow{
+		WorkspaceID:    workspaceID,
+		TargetType:     targetType,
+		TargetID:       targetID,
+		RemindAt:       remindAt.UTC(),
+		DeliveryStatus: "pending",
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return Reminder{}, err
+	}
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) UpdateReminderStatus(ctx context.Context, workspaceID, reminderID, status string) (Reminder, error) {
-	var rm Reminder
-	err := r.pool.QueryRow(ctx, `
-		UPDATE reminders
-		SET delivery_status = $3,
-		    sent_at = CASE WHEN $3 = 'sent' THEN COALESCE(sent_at, NOW()) ELSE sent_at END
-		WHERE workspace_id = $1 AND id = $2
-		RETURNING id, workspace_id, target_type, target_id, remind_at, delivery_status, sent_at, created_at
-	`, workspaceID, reminderID, status).Scan(
-		&rm.ID, &rm.WorkspaceID, &rm.TargetType, &rm.TargetID, &rm.RemindAt, &rm.DeliveryStatus, &rm.SentAt, &rm.CreatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) UpdateReminderStatus(ctx context.Context, workspaceID, reminderID, status string) (Reminder, error) {
+	updates := map[string]any{
+		"delivery_status": status,
+	}
+	if status == "sent" {
+		updates["sent_at"] = gorm.Expr("COALESCE(sent_at, NOW())")
+	}
+	res := r.db.WithContext(ctx).Model(&reminderRow{}).
+		Where("workspace_id = ? AND id = ?", workspaceID, reminderID).
+		Updates(updates)
+	if res.Error != nil {
+		return Reminder{}, res.Error
+	}
+	if res.RowsAffected == 0 {
 		return Reminder{}, ErrReminderNotFound
 	}
-	return rm, err
+	var row reminderRow
+	if err := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, reminderID).First(&row).Error; err != nil {
+		return Reminder{}, err
+	}
+	return row.toDomain(), nil
 }

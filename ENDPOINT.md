@@ -162,7 +162,7 @@ Mengikuti temuan `backend.bak/poc-google-embed/FINDINGS.md`:
 | Method | Path | Auth | Body / Query | Keterangan |
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/google/oauth/url` | Bearer | — | Mengembalikan `{"auth_url": "https://accounts.google.com/..."}` dengan `state` bertanda tangan HMAC |
-| `GET` | `/api/v1/google/oauth/callback` | Browser Redirect | `?code=...&state=...` | Tukar code → simpan refresh token terenkripsi → redirect ke `GOOGLE_OAUTH_SUCCESS_REDIRECT?google_connected=1` |
+| `GET` | `/api/v1/google/oauth/callback` *(atau alias `/auth/google/callback`)* | Browser Redirect | `?code=...&state=...` | Tukar code → simpan refresh token terenkripsi → redirect ke `GOOGLE_OAUTH_SUCCESS_REDIRECT?google_connected=1` |
 | `GET` | `/api/v1/google/oauth/status` | Bearer | — | `{configured, authorized, google_email, granted_scope, has_drive_scope, redirect_url}` |
 | `DELETE` | `/api/v1/google/oauth` | Bearer | — | Putuskan koneksi Google milik user |
 | `GET` | `/api/v1/workspaces/:workspaceId/google/files` | Member | — | Daftar file Google yang tertaut ke workspace |

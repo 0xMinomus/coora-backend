@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository interface {
@@ -33,199 +33,229 @@ type Repository interface {
 	AcceptInvitation(ctx context.Context, plainToken, userID, userEmail string) (Workspace, error)
 }
 
-type PostgresRepository struct {
-	pool *pgxpool.Pool
+type workspaceRow struct {
+	ID          string    `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	Name        string    `gorm:"column:name"`
+	Description string    `gorm:"column:description"`
+	CreatedBy   string    `gorm:"column:created_by"`
+	CreatedAt   time.Time `gorm:"column:created_at"`
+	UpdatedAt   time.Time `gorm:"column:updated_at"`
 }
 
-func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
-	return &PostgresRepository{pool: pool}
+func (workspaceRow) TableName() string { return "workspaces" }
+
+type memberRow struct {
+	WorkspaceID string    `gorm:"column:workspace_id;primaryKey"`
+	UserID      string    `gorm:"column:user_id;primaryKey"`
+	Role        string    `gorm:"column:role"`
+	JoinedAt    time.Time `gorm:"column:joined_at"`
 }
 
-func (r *PostgresRepository) Create(ctx context.Context, userID, name, description string) (Workspace, error) {
-	tx, err := r.pool.Begin(ctx)
+func (memberRow) TableName() string { return "workspace_members" }
+
+type invitationRow struct {
+	ID          string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	WorkspaceID string     `gorm:"column:workspace_id"`
+	CreatedBy   string     `gorm:"column:created_by"`
+	Email       string     `gorm:"column:email"`
+	TokenHash   string     `gorm:"column:token_hash"`
+	Role        string     `gorm:"column:role"`
+	ExpiresAt   time.Time  `gorm:"column:expires_at"`
+	AcceptedAt  *time.Time `gorm:"column:accepted_at"`
+	AcceptedBy  *string    `gorm:"column:accepted_by"`
+	RevokedAt   *time.Time `gorm:"column:revoked_at"`
+	CreatedAt   time.Time  `gorm:"column:created_at"`
+}
+
+func (invitationRow) TableName() string { return "invitations" }
+
+type GormRepository struct {
+	db *gorm.DB
+}
+
+func NewGormRepository(db *gorm.DB) *GormRepository {
+	return &GormRepository{db: db}
+}
+
+func (r *GormRepository) Create(ctx context.Context, userID, name, description string) (Workspace, error) {
+	row := workspaceRow{
+		Name:        strings.TrimSpace(name),
+		Description: strings.TrimSpace(description),
+		CreatedBy:   userID,
+	}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		return tx.Create(&memberRow{
+			WorkspaceID: row.ID,
+			UserID:      userID,
+			Role:        "owner",
+		}).Error
+	})
 	if err != nil {
 		return Workspace{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return Workspace{
+		ID:          row.ID,
+		Name:        row.Name,
+		Description: row.Description,
+		CreatedBy:   row.CreatedBy,
+		Role:        "owner",
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
+	}, nil
+}
 
+func (r *GormRepository) ListForUser(ctx context.Context, userID string) ([]Workspace, error) {
+	out := []Workspace{}
+	err := r.db.WithContext(ctx).
+		Table("workspaces AS w").
+		Select("w.id, w.name, w.description, w.created_by, wm.role, w.created_at, w.updated_at").
+		Joins("JOIN workspace_members wm ON wm.workspace_id = w.id").
+		Where("wm.user_id = ?", userID).
+		Order("w.updated_at DESC").
+		Scan(&out).Error
+	return out, err
+}
+
+func (r *GormRepository) GetForUser(ctx context.Context, workspaceID, userID string) (Workspace, error) {
 	var ws Workspace
-	err = tx.QueryRow(ctx, `
-		INSERT INTO workspaces (name, description, created_by)
-		VALUES ($1, $2, $3)
-		RETURNING id, name, description, created_by, created_at, updated_at
-	`, strings.TrimSpace(name), strings.TrimSpace(description), userID).Scan(
-		&ws.ID, &ws.Name, &ws.Description, &ws.CreatedBy, &ws.CreatedAt, &ws.UpdatedAt,
-	)
-	if err != nil {
-		return Workspace{}, err
+	res := r.db.WithContext(ctx).
+		Table("workspaces AS w").
+		Select("w.id, w.name, w.description, w.created_by, wm.role, w.created_at, w.updated_at").
+		Joins("JOIN workspace_members wm ON wm.workspace_id = w.id").
+		Where("w.id = ? AND wm.user_id = ?", workspaceID, userID).
+		Limit(1).
+		Scan(&ws)
+	if res.Error != nil {
+		return Workspace{}, res.Error
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO workspace_members (workspace_id, user_id, role)
-		VALUES ($1, $2, 'owner')
-	`, ws.ID, userID); err != nil {
-		return Workspace{}, err
+	if res.RowsAffected == 0 {
+		return Workspace{}, ErrWorkspaceNotFound
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Workspace{}, err
-	}
-	ws.Role = "owner"
 	return ws, nil
 }
 
-func (r *PostgresRepository) ListForUser(ctx context.Context, userID string) ([]Workspace, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT w.id, w.name, w.description, w.created_by, wm.role, w.created_at, w.updated_at
-		FROM workspaces w
-		JOIN workspace_members wm ON wm.workspace_id = w.id
-		WHERE wm.user_id = $1
-		ORDER BY w.updated_at DESC
-	`, userID)
-	if err != nil {
-		return nil, err
+func (r *GormRepository) Update(ctx context.Context, workspaceID, name, description string) (Workspace, error) {
+	updates := map[string]any{
+		"description": strings.TrimSpace(description),
+		"updated_at":  gorm.Expr("NOW()"),
 	}
-	defer rows.Close()
-
-	out := []Workspace{}
-	for rows.Next() {
-		var ws Workspace
-		if err := rows.Scan(&ws.ID, &ws.Name, &ws.Description, &ws.CreatedBy, &ws.Role, &ws.CreatedAt, &ws.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, ws)
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		updates["name"] = trimmed
 	}
-	return out, rows.Err()
-}
-
-func (r *PostgresRepository) GetForUser(ctx context.Context, workspaceID, userID string) (Workspace, error) {
-	var ws Workspace
-	err := r.pool.QueryRow(ctx, `
-		SELECT w.id, w.name, w.description, w.created_by, wm.role, w.created_at, w.updated_at
-		FROM workspaces w
-		JOIN workspace_members wm ON wm.workspace_id = w.id
-		WHERE w.id = $1 AND wm.user_id = $2
-	`, workspaceID, userID).Scan(
-		&ws.ID, &ws.Name, &ws.Description, &ws.CreatedBy, &ws.Role, &ws.CreatedAt, &ws.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	res := r.db.WithContext(ctx).Model(&workspaceRow{}).Where("id = ?", workspaceID).Updates(updates)
+	if res.Error != nil {
+		return Workspace{}, res.Error
+	}
+	if res.RowsAffected == 0 {
 		return Workspace{}, ErrWorkspaceNotFound
 	}
-	return ws, err
+	var row workspaceRow
+	if err := r.db.WithContext(ctx).Where("id = ?", workspaceID).First(&row).Error; err != nil {
+		return Workspace{}, err
+	}
+	return Workspace{
+		ID:          row.ID,
+		Name:        row.Name,
+		Description: row.Description,
+		CreatedBy:   row.CreatedBy,
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
+	}, nil
 }
 
-func (r *PostgresRepository) Update(ctx context.Context, workspaceID, name, description string) (Workspace, error) {
-	var ws Workspace
-	err := r.pool.QueryRow(ctx, `
-		UPDATE workspaces
-		SET name = COALESCE(NULLIF($2, ''), name),
-		    description = COALESCE($3, description),
-		    updated_at = NOW()
-		WHERE id = $1
-		RETURNING id, name, description, created_by, created_at, updated_at
-	`, workspaceID, strings.TrimSpace(name), strings.TrimSpace(description)).Scan(
-		&ws.ID, &ws.Name, &ws.Description, &ws.CreatedBy, &ws.CreatedAt, &ws.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Workspace{}, ErrWorkspaceNotFound
+func (r *GormRepository) Delete(ctx context.Context, workspaceID string) error {
+	res := r.db.WithContext(ctx).Where("id = ?", workspaceID).Delete(&workspaceRow{})
+	if res.Error != nil {
+		return res.Error
 	}
-	return ws, err
-}
-
-func (r *PostgresRepository) Delete(ctx context.Context, workspaceID string) error {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, workspaceID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return ErrWorkspaceNotFound
 	}
 	return nil
 }
 
-func (r *PostgresRepository) GetMemberRole(ctx context.Context, workspaceID, userID string) (string, error) {
-	var role string
-	err := r.pool.QueryRow(ctx, `
-		SELECT role FROM workspace_members
-		WHERE workspace_id = $1 AND user_id = $2
-	`, workspaceID, userID).Scan(&role)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) GetMemberRole(ctx context.Context, workspaceID, userID string) (string, error) {
+	var m memberRow
+	err := r.db.WithContext(ctx).
+		Select("role").
+		Where("workspace_id = ? AND user_id = ?", workspaceID, userID).
+		First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", ErrForbidden
 	}
-	return role, err
-}
-
-func (r *PostgresRepository) IsMember(ctx context.Context, workspaceID, userID string) (bool, error) {
-	var exists bool
-	err := r.pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM workspace_members
-			WHERE workspace_id = $1 AND user_id = $2
-		)
-	`, workspaceID, userID).Scan(&exists)
-	return exists, err
-}
-
-func (r *PostgresRepository) ListMembers(ctx context.Context, workspaceID string) ([]Member, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT wm.workspace_id, wm.user_id, u.email, u.display_name, u.avatar_url, wm.role, wm.joined_at
-		FROM workspace_members wm
-		JOIN users u ON u.id = wm.user_id
-		WHERE wm.workspace_id = $1
-		ORDER BY wm.joined_at ASC
-	`, workspaceID)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	defer rows.Close()
+	return m.Role, nil
+}
 
+func (r *GormRepository) IsMember(ctx context.Context, workspaceID, userID string) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).
+		Model(&memberRow{}).
+		Where("workspace_id = ? AND user_id = ?", workspaceID, userID).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func (r *GormRepository) ListMembers(ctx context.Context, workspaceID string) ([]Member, error) {
 	out := []Member{}
-	for rows.Next() {
-		var m Member
-		if err := rows.Scan(&m.WorkspaceID, &m.UserID, &m.Email, &m.DisplayName, &m.AvatarURL, &m.Role, &m.JoinedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	err := r.db.WithContext(ctx).
+		Table("workspace_members AS wm").
+		Select("wm.workspace_id, wm.user_id, u.email, u.display_name, u.avatar_url, wm.role, wm.joined_at").
+		Joins("JOIN users u ON u.id = wm.user_id").
+		Where("wm.workspace_id = ?", workspaceID).
+		Order("wm.joined_at ASC").
+		Scan(&out).Error
+	return out, err
 }
 
-func (r *PostgresRepository) UpdateMemberRole(ctx context.Context, workspaceID, targetUserID, role string) error {
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE workspace_members
-		SET role = $3
-		WHERE workspace_id = $1 AND user_id = $2
-	`, workspaceID, targetUserID, role)
-	if err != nil {
-		return err
+func (r *GormRepository) UpdateMemberRole(ctx context.Context, workspaceID, targetUserID, role string) error {
+	res := r.db.WithContext(ctx).
+		Model(&memberRow{}).
+		Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
+		Update("role", role)
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return ErrMemberNotFound
 	}
 	return nil
 }
 
-func (r *PostgresRepository) RemoveMember(ctx context.Context, workspaceID, targetUserID string) error {
-	var ownerCount int
-	var targetRole string
-	err := r.pool.QueryRow(ctx, `SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, workspaceID, targetUserID).Scan(&targetRole)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) RemoveMember(ctx context.Context, workspaceID, targetUserID string) error {
+	var m memberRow
+	err := r.db.WithContext(ctx).
+		Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
+		First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrMemberNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if targetRole == "owner" {
-		if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM workspace_members WHERE workspace_id = $1 AND role = 'owner'`, workspaceID).Scan(&ownerCount); err != nil {
+	if m.Role == "owner" {
+		var ownerCount int64
+		if err := r.db.WithContext(ctx).
+			Model(&memberRow{}).
+			Where("workspace_id = ? AND role = 'owner'", workspaceID).
+			Count(&ownerCount).Error; err != nil {
 			return err
 		}
 		if ownerCount <= 1 {
 			return ErrCannotRemoveOwner
 		}
 	}
-	_, err = r.pool.Exec(ctx, `DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, workspaceID, targetUserID)
-	return err
+	return r.db.WithContext(ctx).
+		Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
+		Delete(&memberRow{}).Error
 }
 
-func (r *PostgresRepository) CreateInvitation(ctx context.Context, workspaceID, createdBy, email, role string, ttl time.Duration) (CreatedInvitation, error) {
+func (r *GormRepository) CreateInvitation(ctx context.Context, workspaceID, createdBy, email, role string, ttl time.Duration) (CreatedInvitation, error) {
 	if role != "owner" {
 		role = "member"
 	}
@@ -240,103 +270,118 @@ func (r *PostgresRepository) CreateInvitation(ctx context.Context, workspaceID, 
 	hash := hashInviteToken(plain)
 	exp := time.Now().UTC().Add(ttl)
 
-	var inv Invitation
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO invitations (workspace_id, created_by, email, token_hash, role, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, workspace_id, created_by, email, role, expires_at, accepted_at, revoked_at, created_at
-	`, workspaceID, createdBy, strings.ToLower(strings.TrimSpace(email)), hash, role, exp).Scan(
-		&inv.ID, &inv.WorkspaceID, &inv.CreatedBy, &inv.Email, &inv.Role, &inv.ExpiresAt, &inv.AcceptedAt, &inv.RevokedAt, &inv.CreatedAt,
-	)
-	if err != nil {
+	row := invitationRow{
+		WorkspaceID: workspaceID,
+		CreatedBy:   createdBy,
+		Email:       strings.ToLower(strings.TrimSpace(email)),
+		TokenHash:   hash,
+		Role:        role,
+		ExpiresAt:   exp,
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		return CreatedInvitation{}, err
 	}
-	return CreatedInvitation{Invitation: inv, Token: plain}, nil
+	return CreatedInvitation{
+		Invitation: Invitation{
+			ID:          row.ID,
+			WorkspaceID: row.WorkspaceID,
+			CreatedBy:   row.CreatedBy,
+			Email:       row.Email,
+			Role:        row.Role,
+			ExpiresAt:   row.ExpiresAt,
+			AcceptedAt:  row.AcceptedAt,
+			RevokedAt:   row.RevokedAt,
+			CreatedAt:   row.CreatedAt,
+		},
+		Token: plain,
+	}, nil
 }
 
-func (r *PostgresRepository) ListInvitations(ctx context.Context, workspaceID string) ([]Invitation, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, workspace_id, created_by, email, role, expires_at, accepted_at, revoked_at, created_at
-		FROM invitations
-		WHERE workspace_id = $1
-		ORDER BY created_at DESC
-	`, workspaceID)
+func (r *GormRepository) ListInvitations(ctx context.Context, workspaceID string) ([]Invitation, error) {
+	var rows []invitationRow
+	err := r.db.WithContext(ctx).
+		Where("workspace_id = ?", workspaceID).
+		Order("created_at DESC").
+		Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	out := []Invitation{}
-	for rows.Next() {
-		var inv Invitation
-		if err := rows.Scan(&inv.ID, &inv.WorkspaceID, &inv.CreatedBy, &inv.Email, &inv.Role, &inv.ExpiresAt, &inv.AcceptedAt, &inv.RevokedAt, &inv.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, inv)
+	out := make([]Invitation, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, Invitation{
+			ID:          row.ID,
+			WorkspaceID: row.WorkspaceID,
+			CreatedBy:   row.CreatedBy,
+			Email:       row.Email,
+			Role:        row.Role,
+			ExpiresAt:   row.ExpiresAt,
+			AcceptedAt:  row.AcceptedAt,
+			RevokedAt:   row.RevokedAt,
+			CreatedAt:   row.CreatedAt,
+		})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-func (r *PostgresRepository) RevokeInvitation(ctx context.Context, workspaceID, invitationID string) error {
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE invitations
-		SET revoked_at = NOW()
-		WHERE id = $1 AND workspace_id = $2 AND revoked_at IS NULL AND accepted_at IS NULL
-	`, invitationID, workspaceID)
-	if err != nil {
-		return err
+func (r *GormRepository) RevokeInvitation(ctx context.Context, workspaceID, invitationID string) error {
+	res := r.db.WithContext(ctx).
+		Model(&invitationRow{}).
+		Where("id = ? AND workspace_id = ? AND revoked_at IS NULL AND accepted_at IS NULL", invitationID, workspaceID).
+		Update("revoked_at", gorm.Expr("NOW()"))
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return ErrInvitationInvalid
 	}
 	return nil
 }
 
-func (r *PostgresRepository) AcceptInvitation(ctx context.Context, plainToken, userID, userEmail string) (Workspace, error) {
+func (r *GormRepository) AcceptInvitation(ctx context.Context, plainToken, userID, userEmail string) (Workspace, error) {
 	hash := hashInviteToken(plainToken)
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return Workspace{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	var workspaceID string
 
-	var invID, workspaceID, invEmail, role string
-	var expiresAt time.Time
-	var acceptedAt, revokedAt *time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT id, workspace_id, email, role, expires_at, accepted_at, revoked_at
-		FROM invitations
-		WHERE token_hash = $1
-		FOR UPDATE
-	`, hash).Scan(&invID, &workspaceID, &invEmail, &role, &expiresAt, &acceptedAt, &revokedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Workspace{}, ErrInvitationInvalid
-	}
-	if err != nil {
-		return Workspace{}, err
-	}
-	if revokedAt != nil || acceptedAt != nil || time.Now().UTC().After(expiresAt) {
-		return Workspace{}, ErrInvitationInvalid
-	}
-	if invEmail != "" && !strings.EqualFold(invEmail, strings.TrimSpace(userEmail)) {
-		return Workspace{}, ErrForbidden
-	}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var inv invitationRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("token_hash = ?", hash).
+			First(&inv).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrInvitationInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if inv.RevokedAt != nil || inv.AcceptedAt != nil || time.Now().UTC().After(inv.ExpiresAt) {
+			return ErrInvitationInvalid
+		}
+		if inv.Email != "" && !strings.EqualFold(inv.Email, strings.TrimSpace(userEmail)) {
+			return ErrForbidden
+		}
 
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO workspace_members (workspace_id, user_id, role)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (workspace_id, user_id) DO NOTHING
-	`, workspaceID, userID, role); err != nil {
-		return Workspace{}, err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE invitations
-		SET accepted_at = NOW(), accepted_by = $2
-		WHERE id = $1
-	`, invID, userID); err != nil {
-		return Workspace{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "user_id"}},
+			DoNothing: true,
+		}).Create(&memberRow{
+			WorkspaceID: inv.WorkspaceID,
+			UserID:      userID,
+			Role:        inv.Role,
+		}).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Model(&invitationRow{}).
+			Where("id = ?", inv.ID).
+			Updates(map[string]any{
+				"accepted_at": gorm.Expr("NOW()"),
+				"accepted_by": userID,
+			}).Error; err != nil {
+			return err
+		}
+		workspaceID = inv.WorkspaceID
+		return nil
+	})
+	if err != nil {
 		return Workspace{}, err
 	}
 	return r.GetForUser(ctx, workspaceID, userID)

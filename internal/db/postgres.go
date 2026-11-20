@@ -7,14 +7,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
-// ConnectPool opens a direct PostgreSQL pool (Supabase PostgreSQL non Data API).
-// It strips Prisma-style ?pgbouncer=true query flags (which pgx treats as startup
-// runtime params) and enables SimpleProtocol when requested or when pgbouncer=true.
-func ConnectPool(ctx context.Context, databaseURL string, simpleProtocol bool) (*pgxpool.Pool, error) {
+// ConnectGORM opens a GORM handle backed by direct Supabase PostgreSQL (non Data API).
+// It strips Prisma-style ?pgbouncer=true query flags and enables PreferSimpleProtocol
+// when requested or when pgbouncer=true (for Supabase transaction pooler port 6543).
+func ConnectGORM(ctx context.Context, databaseURL string, simpleProtocol bool) (*gorm.DB, error) {
 	if databaseURL == "" {
 		return nil, errors.New("DATABASE_URL is empty")
 	}
@@ -23,29 +24,50 @@ func ConnectPool(ctx context.Context, databaseURL string, simpleProtocol bool) (
 		simpleProtocol = true
 	}
 
-	cfg, err := pgxpool.ParseConfig(cleanURL)
+	gdb, err := gorm.Open(postgres.New(postgres.Config{
+		DSN:                  cleanURL,
+		PreferSimpleProtocol: simpleProtocol,
+	}), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
 	if err != nil {
 		return nil, err
 	}
-	if simpleProtocol {
-		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
-	}
-	cfg.MaxConns = 15
-	cfg.MinConns = 1
-	cfg.MaxConnLifetime = 30 * time.Minute
-	cfg.MaxConnIdleTime = 5 * time.Minute
 
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	sqlDB, err := gdb.DB()
 	if err != nil {
 		return nil, err
 	}
+	sqlDB.SetMaxOpenConns(15)
+	sqlDB.SetMaxIdleConns(2)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := pool.Ping(pingCtx); err != nil {
-		pool.Close()
+	if err := sqlDB.PingContext(pingCtx); err != nil {
+		_ = sqlDB.Close()
 		return nil, err
 	}
-	return pool, nil
+	return gdb, nil
+}
+
+// Ping checks whether the underlying SQL connection is reachable.
+func Ping(ctx context.Context, gdb *gorm.DB) error {
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.PingContext(ctx)
+}
+
+// Close closes the underlying database connection pool.
+func Close(gdb *gorm.DB) error {
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Close()
 }
 
 func sanitizeConnURL(raw string) (string, bool) {

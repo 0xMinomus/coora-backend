@@ -2,11 +2,13 @@ package task
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
 type Repository interface {
@@ -18,99 +20,197 @@ type Repository interface {
 	IsWorkspaceMember(ctx context.Context, workspaceID, userID string) (bool, error)
 }
 
-type PostgresRepository struct {
-	pool *pgxpool.Pool
-}
+// pgTextArray maps PostgreSQL TEXT[] without extra external array driver dependencies.
+type pgTextArray []string
 
-func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
-	return &PostgresRepository{pool: pool}
-}
-
-func (r *PostgresRepository) IsWorkspaceMember(ctx context.Context, workspaceID, userID string) (bool, error) {
-	var ok bool
-	err := r.pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)
-	`, workspaceID, userID).Scan(&ok)
-	return ok, err
-}
-
-func (r *PostgresRepository) List(ctx context.Context, workspaceID, statusFilter string) ([]Task, error) {
-	query := `
-		SELECT id, workspace_id, title, description, status, priority, position, labels, assignee_id, due_at, version, created_by, created_at, updated_at
-		FROM tasks
-		WHERE workspace_id = $1
-	`
-	args := []any{workspaceID}
-	if statusFilter != "" {
-		query += ` AND status = $2`
-		args = append(args, statusFilter)
+func (a pgTextArray) Value() (driver.Value, error) {
+	if len(a) == 0 {
+		return "{}", nil
 	}
-	query += ` ORDER BY status ASC, position ASC, created_at ASC`
+	quoted := make([]string, len(a))
+	for i, s := range a {
+		escaped := strings.ReplaceAll(s, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		quoted[i] = `"` + escaped + `"`
+	}
+	return "{" + strings.Join(quoted, ",") + "}", nil
+}
 
-	rows, err := r.pool.Query(ctx, query, args...)
-	if err != nil {
+func (a *pgTextArray) Scan(src any) error {
+	if src == nil {
+		*a = []string{}
+		return nil
+	}
+	switch v := src.(type) {
+	case []string:
+		*a = append([]string(nil), v...)
+		return nil
+	case []byte:
+		*a = parsePGArray(string(v))
+		return nil
+	case string:
+		*a = parsePGArray(v)
+		return nil
+	default:
+		return fmt.Errorf("unsupported type for pgTextArray: %T", src)
+	}
+}
+
+func parsePGArray(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" {
+		return []string{}
+	}
+	if strings.HasPrefix(raw, "{") && strings.HasSuffix(raw, "}") {
+		raw = raw[1 : len(raw)-1]
+	}
+	if raw == "" {
+		return []string{}
+	}
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if escaped {
+			cur.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if ch == ',' && !inQuote {
+			out = append(out, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	out = append(out, cur.String())
+	return out
+}
+
+type taskRow struct {
+	ID          string      `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	WorkspaceID string      `gorm:"column:workspace_id"`
+	Title       string      `gorm:"column:title"`
+	Description string      `gorm:"column:description"`
+	Status      string      `gorm:"column:status"`
+	Priority    string      `gorm:"column:priority"`
+	Position    int         `gorm:"column:position"`
+	Labels      pgTextArray `gorm:"column:labels;type:text[]"`
+	AssigneeID  *string     `gorm:"column:assignee_id"`
+	DueAt       *time.Time  `gorm:"column:due_at"`
+	Version     int         `gorm:"column:version"`
+	CreatedBy   string      `gorm:"column:created_by"`
+	CreatedAt   time.Time   `gorm:"column:created_at"`
+	UpdatedAt   time.Time   `gorm:"column:updated_at"`
+}
+
+func (taskRow) TableName() string { return "tasks" }
+
+func (r taskRow) toDomain() Task {
+	labels := []string(r.Labels)
+	if labels == nil {
+		labels = []string{}
+	}
+	return Task{
+		ID:          r.ID,
+		WorkspaceID: r.WorkspaceID,
+		Title:       r.Title,
+		Description: r.Description,
+		Status:      r.Status,
+		Priority:    r.Priority,
+		Position:    r.Position,
+		Labels:      labels,
+		AssigneeID:  r.AssigneeID,
+		DueAt:       r.DueAt,
+		Version:     r.Version,
+		CreatedBy:   r.CreatedBy,
+		CreatedAt:   r.CreatedAt,
+		UpdatedAt:   r.UpdatedAt,
+	}
+}
+
+type GormRepository struct {
+	db *gorm.DB
+}
+
+func NewGormRepository(db *gorm.DB) *GormRepository {
+	return &GormRepository{db: db}
+}
+
+func (r *GormRepository) IsWorkspaceMember(ctx context.Context, workspaceID, userID string) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).
+		Table("workspace_members").
+		Where("workspace_id = ? AND user_id = ?", workspaceID, userID).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func (r *GormRepository) List(ctx context.Context, workspaceID, statusFilter string) ([]Task, error) {
+	q := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID)
+	if statusFilter != "" {
+		q = q.Where("status = ?", statusFilter)
+	}
+	var rows []taskRow
+	if err := q.Order("status ASC, position ASC, created_at ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	out := []Task{}
-	for rows.Next() {
-		var t Task
-		if err := rows.Scan(
-			&t.ID, &t.WorkspaceID, &t.Title, &t.Description, &t.Status, &t.Priority,
-			&t.Position, &t.Labels, &t.AssigneeID, &t.DueAt, &t.Version, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		if t.Labels == nil {
-			t.Labels = []string{}
-		}
-		out = append(out, t)
+	out := make([]Task, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.toDomain())
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-func (r *PostgresRepository) Get(ctx context.Context, workspaceID, taskID string) (Task, error) {
-	var t Task
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, workspace_id, title, description, status, priority, position, labels, assignee_id, due_at, version, created_by, created_at, updated_at
-		FROM tasks
-		WHERE workspace_id = $1 AND id = $2
-	`, workspaceID, taskID).Scan(
-		&t.ID, &t.WorkspaceID, &t.Title, &t.Description, &t.Status, &t.Priority,
-		&t.Position, &t.Labels, &t.AssigneeID, &t.DueAt, &t.Version, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) Get(ctx context.Context, workspaceID, taskID string) (Task, error) {
+	var row taskRow
+	err := r.db.WithContext(ctx).
+		Where("workspace_id = ? AND id = ?", workspaceID, taskID).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Task{}, ErrTaskNotFound
 	}
-	if t.Labels == nil {
-		t.Labels = []string{}
+	if err != nil {
+		return Task{}, err
 	}
-	return t, err
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) Create(ctx context.Context, in CreateInput) (Task, error) {
-	if in.Labels == nil {
-		in.Labels = []string{}
+func (r *GormRepository) Create(ctx context.Context, in CreateInput) (Task, error) {
+	labels := in.Labels
+	if labels == nil {
+		labels = []string{}
 	}
-	var t Task
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO tasks (workspace_id, title, description, status, priority, position, labels, assignee_id, due_at, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		RETURNING id, workspace_id, title, description, status, priority, position, labels, assignee_id, due_at, version, created_by, created_at, updated_at
-	`, in.WorkspaceID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
-		in.Status, in.Priority, in.Position, in.Labels, in.AssigneeID, in.DueAt, in.CreatedBy,
-	).Scan(
-		&t.ID, &t.WorkspaceID, &t.Title, &t.Description, &t.Status, &t.Priority,
-		&t.Position, &t.Labels, &t.AssigneeID, &t.DueAt, &t.Version, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt,
-	)
-	if t.Labels == nil {
-		t.Labels = []string{}
+	row := taskRow{
+		WorkspaceID: in.WorkspaceID,
+		Title:       strings.TrimSpace(in.Title),
+		Description: strings.TrimSpace(in.Description),
+		Status:      in.Status,
+		Priority:    in.Priority,
+		Position:    in.Position,
+		Labels:      pgTextArray(labels),
+		AssigneeID:  in.AssigneeID,
+		DueAt:       in.DueAt,
+		Version:     1,
+		CreatedBy:   in.CreatedBy,
 	}
-	return t, err
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return Task{}, err
+	}
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) Update(ctx context.Context, workspaceID, taskID string, in UpdateInput) (Task, error) {
+func (r *GormRepository) Update(ctx context.Context, workspaceID, taskID string, in UpdateInput) (Task, error) {
 	cur, err := r.Get(ctx, workspaceID, taskID)
 	if err != nil {
 		return Task{}, err
@@ -148,42 +248,37 @@ func (r *PostgresRepository) Update(ctx context.Context, workspaceID, taskID str
 		cur.DueAt = in.DueAt
 	}
 
-	var updated Task
-	err = r.pool.QueryRow(ctx, `
-		UPDATE tasks
-		SET title = $3,
-		    description = $4,
-		    status = $5,
-		    priority = $6,
-		    position = $7,
-		    labels = $8,
-		    assignee_id = $9,
-		    due_at = $10,
-		    version = version + 1,
-		    updated_at = NOW()
-		WHERE workspace_id = $1 AND id = $2 AND version = $11
-		RETURNING id, workspace_id, title, description, status, priority, position, labels, assignee_id, due_at, version, created_by, created_at, updated_at
-	`, workspaceID, taskID, cur.Title, cur.Description, cur.Status, cur.Priority,
-		cur.Position, cur.Labels, cur.AssigneeID, cur.DueAt, cur.Version,
-	).Scan(
-		&updated.ID, &updated.WorkspaceID, &updated.Title, &updated.Description, &updated.Status, &updated.Priority,
-		&updated.Position, &updated.Labels, &updated.AssigneeID, &updated.DueAt, &updated.Version, &updated.CreatedBy, &updated.CreatedAt, &updated.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	res := r.db.WithContext(ctx).Model(&taskRow{}).
+		Where("workspace_id = ? AND id = ? AND version = ?", workspaceID, taskID, cur.Version).
+		Updates(map[string]any{
+			"title":       cur.Title,
+			"description": cur.Description,
+			"status":      cur.Status,
+			"priority":    cur.Priority,
+			"position":    cur.Position,
+			"labels":      pgTextArray(cur.Labels),
+			"assignee_id": cur.AssigneeID,
+			"due_at":      cur.DueAt,
+			"version":     gorm.Expr("version + 1"),
+			"updated_at":  gorm.Expr("NOW()"),
+		})
+	if res.Error != nil {
+		return Task{}, res.Error
+	}
+	if res.RowsAffected == 0 {
 		return Task{}, ErrVersionConflict
 	}
-	if updated.Labels == nil {
-		updated.Labels = []string{}
-	}
-	return updated, err
+	return r.Get(ctx, workspaceID, taskID)
 }
 
-func (r *PostgresRepository) Delete(ctx context.Context, workspaceID, taskID string) error {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM tasks WHERE workspace_id = $1 AND id = $2`, workspaceID, taskID)
-	if err != nil {
-		return err
+func (r *GormRepository) Delete(ctx context.Context, workspaceID, taskID string) error {
+	res := r.db.WithContext(ctx).
+		Where("workspace_id = ? AND id = ?", workspaceID, taskID).
+		Delete(&taskRow{})
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return ErrTaskNotFound
 	}
 	return nil
