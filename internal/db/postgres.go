@@ -28,7 +28,9 @@ func ConnectGORM(ctx context.Context, databaseURL string, simpleProtocol bool) (
 		DSN:                  cleanURL,
 		PreferSimpleProtocol: simpleProtocol,
 	}), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		Logger:                 logger.Default.LogMode(logger.Silent),
+		SkipDefaultTransaction: true,
+		PrepareStmt:            false,
 	})
 	if err != nil {
 		return nil, err
@@ -38,10 +40,10 @@ func ConnectGORM(ctx context.Context, databaseURL string, simpleProtocol bool) (
 	if err != nil {
 		return nil, err
 	}
-	sqlDB.SetMaxOpenConns(15)
-	sqlDB.SetMaxIdleConns(2)
-	sqlDB.SetConnMaxLifetime(30 * time.Minute)
-	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	sqlDB.SetMaxOpenConns(10)
+	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetConnMaxLifetime(5 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(2 * time.Minute)
 
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

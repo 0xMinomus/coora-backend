@@ -35,14 +35,23 @@ go run ./cmd/api
 go run ./cmd/api -migrate
 ```
 
-## Pemeriksaan & Build
+## Pemeriksaan & Build (`Makefile`)
 
 ```sh
-gofmt -l .
-go vet ./...
-go test -v ./...
-go build ./...
+make help       # daftar target tersedia
+make migrate    # terapkan migrasi SQL ke DIRECT_URL
+make run        # jalankan server Go lokal
+make check      # gofmt check, go vet, unit tests, go build
+make test-live  # jalankan smoke test end-to-end ke Supabase (.env)
 ```
+
+## Deploy ke Vercel (REST API Stateless)
+
+Repo menyediakan entrypoint Go Serverless di [api/index.go](api/index.go) dan [vercel.json](vercel.json) agar endpoint REST (`/api/v1/*` dan `/auth/google/callback`) dapat langsung di-deploy ke Vercel:
+
+1. Set seluruh env dari `.env.example` di **Vercel Project → Settings → Environment Variables** (`DATABASE_URL`, `JWT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `CORS_ALLOWED_ORIGINS`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, dan sesuaikan `GOOGLE_REDIRECT_URL` ke domain Vercel Anda).
+2. Jalankan `vercel --prod` (atau `make vercel-deploy`), atau hubungkan repo ke Vercel.
+3. **Catatan**: WebSocket (`/api/v1/workspaces/:id/ws`) dan LiveKit voice rooms tidak berjalan di Vercel serverless — untuk fitur real-time nanti jalankan `cmd/api/main.go` di host stateful (Railway/Render/Fly.io/VPS) beserta LiveKit Cloud.
 
 ## Konfigurasi Environment
 

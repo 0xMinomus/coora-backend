@@ -12,14 +12,11 @@ import (
 	"time"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
-	"github.com/0xMinomus/coora-backend/internal/chat"
 	"github.com/0xMinomus/coora-backend/internal/checkin"
 	"github.com/0xMinomus/coora-backend/internal/config"
 	"github.com/0xMinomus/coora-backend/internal/db"
 	"github.com/0xMinomus/coora-backend/internal/google"
 	"github.com/0xMinomus/coora-backend/internal/notification"
-	"github.com/0xMinomus/coora-backend/internal/realtime"
-	"github.com/0xMinomus/coora-backend/internal/schedule"
 	"github.com/0xMinomus/coora-backend/internal/task"
 	"github.com/0xMinomus/coora-backend/internal/workspace"
 	"github.com/google/uuid"
@@ -42,55 +39,13 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	gdb, err := db.ConnectGORM(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
+	app, err := NewApp(ctx, cfg)
 	if err != nil {
-		t.Fatalf("db.ConnectGORM (transaction pooler): %v", err)
+		t.Fatalf("NewApp (transaction pooler): %v", err)
 	}
+	gdb := app.DB
+	router := app.Router
 	defer func() { _ = db.Close(gdb) }()
-
-	tokenMgr := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
-	authRepo := auth.NewGormRepository(gdb)
-	authSvc := auth.NewService(authRepo, tokenMgr)
-	wsRepo := workspace.NewGormRepository(gdb)
-	hub := realtime.NewHub()
-	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
-	voiceRepo := realtime.NewGormVoiceRepository(gdb)
-	notifRepo := notification.NewGormRepository(gdb)
-	notifSvc := notification.NewService(notifRepo)
-	notifH := notification.NewHandler(notifSvc, "test-cron-secret")
-
-	taskRepo := task.NewGormRepository(gdb)
-	checkinRepo := checkin.NewGormRepository(gdb)
-	checkinH := checkin.NewHandler(checkinRepo, notifSvc, hub)
-
-	chatRepo := chat.NewGormRepository(gdb)
-	schedRepo := schedule.NewGormRepository(gdb)
-	googleRepo := google.NewGormRepository(gdb)
-	googleSvc := google.NewService(google.ServiceConfig{
-		ClientID:     cfg.GoogleClientID,
-		ClientSecret: cfg.GoogleClientSecret,
-		RedirectURL:  cfg.GoogleRedirectURL,
-		StateSecret:  []byte(cfg.JWTSecret),
-		TokenEncKey:  cfg.TokenEncryptionKey,
-	}, googleRepo)
-
-	router := NewRouter(Deps{
-		Config:        cfg,
-		TokenManager:  tokenMgr,
-		AuthHandler:   auth.NewHandler(authSvc),
-		WorkspaceRepo: wsRepo,
-		WorkspaceH:    workspace.NewHandler(wsRepo),
-		TaskH:         task.NewHandlerWithHook(taskRepo, hub, NewTaskNotificationHook(notifSvc)),
-		ChatH:         chat.NewHandler(chatRepo, hub),
-		ScheduleH:     schedule.NewHandler(schedRepo, hub),
-		RealtimeH:     realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo),
-		GoogleH:       google.NewHandler(googleSvc, hub, cfg.GoogleOAuthSuccessTarget),
-		NotificationH: notifH,
-		CheckinH:      checkinH,
-		DBHealthCheck: func() error {
-			return db.Ping(ctx, gdb)
-		},
-	})
 
 	doReq := func(method, path, bearer string, body any) *httptest.ResponseRecorder {
 		var rBody *bytes.Reader
@@ -100,7 +55,9 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		} else {
 			rBody = bytes.NewReader(nil)
 		}
-		req := httptest.NewRequest(method, path, rBody)
+		reqCtx, reqCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer reqCancel()
+		req := httptest.NewRequest(method, path, rBody).WithContext(reqCtx)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
