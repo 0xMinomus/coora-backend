@@ -1,0 +1,221 @@
+package task
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/0xMinomus/coora-backend/internal/auth"
+	"github.com/0xMinomus/coora-backend/internal/httputil"
+	"github.com/0xMinomus/coora-backend/internal/realtime"
+	"github.com/gin-gonic/gin"
+)
+
+type Handler struct {
+	repo        Repository
+	broadcaster realtime.Broadcaster
+}
+
+func NewHandler(repo Repository, broadcaster realtime.Broadcaster) *Handler {
+	return &Handler{repo: repo, broadcaster: broadcaster}
+}
+
+func (h *Handler) RegisterRoutes(wsGroup *gin.RouterGroup) {
+	wsGroup.GET("/tasks", h.listTasks)
+	wsGroup.POST("/tasks", h.createTask)
+	wsGroup.GET("/tasks/:taskId", h.getTask)
+	wsGroup.PATCH("/tasks/:taskId", h.updateTask)
+	wsGroup.DELETE("/tasks/:taskId", h.deleteTask)
+}
+
+func (h *Handler) listTasks(c *gin.Context) {
+	statusFilter := strings.TrimSpace(c.Query("status"))
+	if statusFilter != "" && !IsValidStatus(statusFilter) {
+		httputil.BadRequest(c, "validation_error", ErrInvalidStatus.Error())
+		return
+	}
+	tasks, err := h.repo.List(c.Request.Context(), c.Param("workspaceId"), statusFilter)
+	if err != nil {
+		httputil.InternalError(c, "failed to list tasks")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, tasks)
+}
+
+func (h *Handler) getTask(c *gin.Context) {
+	t, err := h.repo.Get(c.Request.Context(), c.Param("workspaceId"), c.Param("taskId"))
+	if err != nil {
+		if errors.Is(err, ErrTaskNotFound) {
+			httputil.NotFound(c, "not_found", "task not found")
+			return
+		}
+		httputil.InternalError(c, "failed to get task")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, t)
+}
+
+func (h *Handler) createTask(c *gin.Context) {
+	var req struct {
+		Title       string     `json:"title"`
+		Description string     `json:"description"`
+		Status      string     `json:"status"`
+		Priority    string     `json:"priority"`
+		Position    int        `json:"position"`
+		Labels      []string   `json:"labels"`
+		AssigneeID  *string    `json:"assignee_id"`
+		DueAt       *time.Time `json:"due_at"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	if strings.TrimSpace(req.Title) == "" {
+		httputil.BadRequest(c, "validation_error", "title is required")
+		return
+	}
+	if req.Status == "" {
+		req.Status = StatusNotStarted
+	}
+	if !IsValidStatus(req.Status) {
+		httputil.BadRequest(c, "validation_error", ErrInvalidStatus.Error())
+		return
+	}
+	if req.Priority == "" {
+		req.Priority = "medium"
+	}
+	if !IsValidPriority(req.Priority) {
+		httputil.BadRequest(c, "validation_error", ErrInvalidPriority.Error())
+		return
+	}
+
+	wsID := c.Param("workspaceId")
+	if req.AssigneeID != nil && *req.AssigneeID != "" {
+		ok, err := h.repo.IsWorkspaceMember(c.Request.Context(), wsID, *req.AssigneeID)
+		if err != nil {
+			httputil.InternalError(c, "failed to validate assignee")
+			return
+		}
+		if !ok {
+			httputil.BadRequest(c, "validation_error", ErrAssigneeNotInSpace.Error())
+			return
+		}
+	} else {
+		req.AssigneeID = nil
+	}
+
+	created, err := h.repo.Create(c.Request.Context(), CreateInput{
+		WorkspaceID: wsID,
+		Title:       req.Title,
+		Description: req.Description,
+		Status:      req.Status,
+		Priority:    req.Priority,
+		Position:    req.Position,
+		Labels:      req.Labels,
+		AssigneeID:  req.AssigneeID,
+		DueAt:       req.DueAt,
+		CreatedBy:   auth.UserID(c),
+	})
+	if err != nil {
+		httputil.InternalError(c, "failed to create task")
+		return
+	}
+
+	if h.broadcaster != nil {
+		h.broadcaster.Broadcast(wsID, "task.created", auth.UserID(c), created)
+	}
+	httputil.JSON(c, http.StatusCreated, created)
+}
+
+func (h *Handler) updateTask(c *gin.Context) {
+	var req struct {
+		Title         *string    `json:"title"`
+		Description   *string    `json:"description"`
+		Status        *string    `json:"status"`
+		Priority      *string    `json:"priority"`
+		Position      *int       `json:"position"`
+		Labels        []string   `json:"labels"`
+		AssigneeID    *string    `json:"assignee_id"`
+		ClearAssignee bool       `json:"clear_assignee"`
+		DueAt         *time.Time `json:"due_at"`
+		ClearDueAt    bool       `json:"clear_due_at"`
+		Version       *int       `json:"version"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	if req.Title != nil && strings.TrimSpace(*req.Title) == "" {
+		httputil.BadRequest(c, "validation_error", "title cannot be empty")
+		return
+	}
+	if req.Status != nil && !IsValidStatus(*req.Status) {
+		httputil.BadRequest(c, "validation_error", ErrInvalidStatus.Error())
+		return
+	}
+	if req.Priority != nil && !IsValidPriority(*req.Priority) {
+		httputil.BadRequest(c, "validation_error", ErrInvalidPriority.Error())
+		return
+	}
+
+	wsID := c.Param("workspaceId")
+	if !req.ClearAssignee && req.AssigneeID != nil && *req.AssigneeID != "" {
+		ok, err := h.repo.IsWorkspaceMember(c.Request.Context(), wsID, *req.AssigneeID)
+		if err != nil {
+			httputil.InternalError(c, "failed to validate assignee")
+			return
+		}
+		if !ok {
+			httputil.BadRequest(c, "validation_error", ErrAssigneeNotInSpace.Error())
+			return
+		}
+	}
+
+	updated, err := h.repo.Update(c.Request.Context(), wsID, c.Param("taskId"), UpdateInput{
+		Title:       req.Title,
+		Description: req.Description,
+		Status:      req.Status,
+		Priority:    req.Priority,
+		Position:    req.Position,
+		Labels:      req.Labels,
+		AssigneeID:  req.AssigneeID,
+		ClearAssign: req.ClearAssignee,
+		DueAt:       req.DueAt,
+		ClearDueAt:  req.ClearDueAt,
+		Version:     req.Version,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrTaskNotFound):
+			httputil.NotFound(c, "not_found", "task not found")
+		case errors.Is(err, ErrVersionConflict):
+			httputil.Conflict(c, "version_conflict", err.Error())
+		default:
+			httputil.InternalError(c, "failed to update task")
+		}
+		return
+	}
+
+	if h.broadcaster != nil {
+		h.broadcaster.Broadcast(wsID, "task.updated", auth.UserID(c), updated)
+	}
+	httputil.JSON(c, http.StatusOK, updated)
+}
+
+func (h *Handler) deleteTask(c *gin.Context) {
+	wsID := c.Param("workspaceId")
+	taskID := c.Param("taskId")
+	if err := h.repo.Delete(c.Request.Context(), wsID, taskID); err != nil {
+		if errors.Is(err, ErrTaskNotFound) {
+			httputil.NotFound(c, "not_found", "task not found")
+			return
+		}
+		httputil.InternalError(c, "failed to delete task")
+		return
+	}
+	if h.broadcaster != nil {
+		h.broadcaster.Broadcast(wsID, "task.deleted", auth.UserID(c), gin.H{"id": taskID})
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{"deleted": true})
+}

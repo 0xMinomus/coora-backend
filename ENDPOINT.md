@@ -1,0 +1,169 @@
+# ENDPOINT.md — Coora Backend API & Realtime Handoff
+
+Versi: **v0.1 (Initial Scaffold)** · Tanggal: 2026-11-20 · Base Path: `/api/v1`
+
+Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutter Web). Seluruh timestamp memakai format **ISO 8601 UTC**.
+
+---
+
+## 1. Format Response & Error Standar
+
+### Sukses
+```json
+{
+  "data": { ... },
+  "request_id": "uuid-v4"
+}
+```
+
+### Error
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "human-readable message",
+    "details": { "field": "optional" },
+    "request_id": "uuid-v4"
+  }
+}
+```
+
+Kode error umum: `unauthenticated` (`401`), `invalid_credentials` (`401`), `invalid_token` (`401`), `forbidden` (`403`), `not_found` (`404`), `email_taken` (`409`), `version_conflict` (`409`), `google_not_connected` (`409`), `validation_error` (`400`), `livekit_unconfigured` / `google_unconfigured` (`503`), `google_upstream_error` (`502`).
+
+### Autentikasi Header
+Semua endpoint terproteksi mewajibkan header:
+```http
+Authorization: Bearer <access_token>
+```
+
+---
+
+## 2. Health Check
+
+| Method | Path | Auth | Keterangan |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/health` | Publik | Cek liveness API & ping Supabase PostgreSQL (`200` atau `503`) |
+
+---
+
+## 3. Auth (Custom Go Auth — Non Supabase Auth)
+
+| Method | Path | Auth | Body / Query | Response `data` |
+| --- | --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/register` | Publik | `{"email","password","display_name"}` (password ≥ 8 char) | `{access_token, refresh_token, token_type, expires_at, user}` |
+| `POST` | `/api/v1/auth/login` | Publik | `{"email","password"}` | `{access_token, refresh_token, token_type, expires_at, user}` |
+| `POST` | `/api/v1/auth/refresh` | Publik | `{"refresh_token"}` (single-use rotation) | `{access_token, refresh_token, token_type, expires_at, user}` |
+| `POST` | `/api/v1/auth/logout` | Publik | `{"refresh_token"}` | `{"logged_out": true}` |
+| `GET` | `/api/v1/auth/me` | Bearer | — | `User` object |
+| `PATCH` | `/api/v1/auth/me` | Bearer | `{"display_name","avatar_url"}` | `User` object |
+
+---
+
+## 4. Workspace, Anggota & Undangan
+
+Semua endpoint `/workspaces/:workspaceId/...` otomatis memvalidasi bahwa user adalah anggota workspace (`403` jika bukan). Endpoint bertanda **(Owner)** hanya boleh diakses role `owner`.
+
+| Method | Path | Role | Body / Query | Response `data` |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/workspaces` | Member | — | `Workspace[]` (termasuk `my_role`) |
+| `POST` | `/api/v1/workspaces` | Auth | `{"name","description"}` | `Workspace` (pembuat otomatis `owner`) |
+| `GET` | `/api/v1/workspaces/:workspaceId` | Member | — | `Workspace` |
+| `PATCH` | `/api/v1/workspaces/:workspaceId` | Owner | `{"name","description"}` | `Workspace` |
+| `DELETE` | `/api/v1/workspaces/:workspaceId` | Owner | — | `{"deleted": true}` |
+| `GET` | `/api/v1/workspaces/:workspaceId/members` | Member | — | `Member[]` |
+| `PATCH` | `/api/v1/workspaces/:workspaceId/members/:userId` | Owner | `{"role": "owner" \| "member"}` | `{"updated": true}` |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/members/:userId` | Owner / Self | — | `{"removed": true}` |
+| `GET` | `/api/v1/workspaces/:workspaceId/invitations` | Member | — | `Invitation[]` |
+| `POST` | `/api/v1/workspaces/:workspaceId/invitations` | Owner | `{"email"?: "", "role"?: "member", "expires_in_hours"?: 72}` | `{invitation, token}` *(token plaintext hanya dikembalikan sekali saat dibuat)* |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/invitations/:invitationId` | Owner | — | `{"revoked": true}` |
+| `POST` | `/api/v1/invitations/accept` | Auth | `{"token"}` | `Workspace` |
+
+---
+
+## 5. Kanban Board & Tasks
+
+Status valid: `not_started`, `in_progress`, `completed`.
+Priority valid: `low`, `medium`, `high`.
+
+| Method | Path | Body / Query | Keterangan |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/workspaces/:workspaceId/tasks` | `?status=not_started\|in_progress\|completed` (opsional) | Diurutkan `status, position, created_at` |
+| `GET` | `/api/v1/workspaces/:workspaceId/tasks/:taskId` | — | Detail satu task |
+| `POST` | `/api/v1/workspaces/:workspaceId/tasks` | `{"title","description","status","priority","position","labels":[],"assignee_id","due_at"}` | Broadcast WS `task.created` |
+| `PATCH` | `/api/v1/workspaces/:workspaceId/tasks/:taskId` | Field opsional + `"clear_assignee": true`, `"clear_due_at": true`, `"version": <int>` | Jika `version` dikirim & tidak cocok → `409 version_conflict`. Broadcast WS `task.updated` |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/tasks/:taskId` | — | Broadcast WS `task.deleted` |
+
+---
+
+## 6. Chat Messages
+
+| Method | Path | Body / Query | Keterangan |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/workspaces/:workspaceId/messages` | `?channel=general&limit=50&before=<RFC3339>` | Pagination mundur berdasarkan `created_at` |
+| `POST` | `/api/v1/workspaces/:workspaceId/messages` | `{"channel":"general","content":"...","reply_to_id":null}` | Broadcast WS `chat.message_created` |
+| `PATCH` | `/api/v1/workspaces/:workspaceId/messages/:messageId` | `{"content":"..."}` | Hanya pengirim asli. Broadcast WS `chat.message_updated` |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/messages/:messageId` | — | Hanya pengirim asli. Broadcast WS `chat.message_deleted` |
+
+---
+
+## 7. Jadwal Bersama, Availability Rapat (FR-19) & Reminders
+
+| Method | Path | Body | Keterangan |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/workspaces/:workspaceId/schedules` | — | Urut `starts_at ASC` |
+| `POST` | `/api/v1/workspaces/:workspaceId/schedules` | `{"title","description","starts_at","ends_at","location_or_link"}` | `ends_at > starts_at`. Broadcast WS `schedule.created` |
+| `PATCH` | `/api/v1/workspaces/:workspaceId/schedules/:scheduleId` | Field parsial | Broadcast WS `schedule.updated` |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/schedules/:scheduleId` | — | Broadcast WS `schedule.deleted` |
+| `GET` | `/api/v1/workspaces/:workspaceId/availabilities` | — | Daftar slot ketersediaan anggota |
+| `POST` | `/api/v1/workspaces/:workspaceId/availabilities` | `{"slot_start","slot_end","status":"available\|maybe\|unavailable"}` | Broadcast WS `schedule.availability_created` |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/availabilities/:availabilityId` | — | Hapus slot milik sendiri |
+| `GET` | `/api/v1/workspaces/:workspaceId/reminders` | — | Daftar reminder workspace |
+| `POST` | `/api/v1/workspaces/:workspaceId/reminders` | `{"target_type":"task\|schedule","target_id","remind_at"}` | Buat reminder baru |
+| `PATCH` | `/api/v1/workspaces/:workspaceId/reminders/:reminderId` | `{"delivery_status":"pending\|sent\|cancelled"}` | Update status delivery |
+
+---
+
+## 8. Real-time: WebSocket & LiveKit Voice
+
+### A. WebSocket Workspace Events
+- **URL**: `ws(s)://<host>/api/v1/workspaces/:workspaceId/ws?token=<access_token>` (atau header `Authorization: Bearer <access_token>`).
+- **Format Event Server → Client**:
+```json
+{
+  "event_id": "uuid",
+  "type": "task.updated",
+  "workspace_id": "uuid",
+  "actor_id": "uuid",
+  "payload": { ... },
+  "timestamp": "2026-11-20T06:00:00Z"
+}
+```
+- **Jenis Event**: `task.created`, `task.updated`, `task.deleted`, `chat.message_created`, `chat.message_updated`, `chat.message_deleted`, `schedule.created`, `schedule.updated`, `schedule.deleted`, `schedule.availability_created`, `voice.session_active`, `voice.session_ended`, `google.file_linked`, `google.file_unlinked`.
+- **Keepalive / Reconnect**: Client dapat mengirim string `"ping"` dan menerima `{"type":"pong","timestamp":...}`. Saat reconnect, frontend wajib fetch ulang REST state terkini (`tasks`, `messages`, `schedules`).
+
+### B. LiveKit Voice Rooms
+| Method | Path | Keterangan |
+| --- | --- | --- |
+| `GET` | `/api/v1/workspaces/:workspaceId/voice/active` | Cek apakah LiveKit terkonfigurasi & sesi voice aktif |
+| `POST` | `/api/v1/workspaces/:workspaceId/voice/token` | Mengembalikan `{livekit_url, room_name, token, expires_at, session}` untuk dipakai SDK LiveKit Flutter |
+| `POST` | `/api/v1/workspaces/:workspaceId/voice/end` | Menutup metadata sesi voice aktif di workspace |
+
+---
+
+## 9. Google Workspace OAuth & File Links
+
+Mengikuti temuan `backend.bak/poc-google-embed/FINDINGS.md`:
+- OAuth memakai scope `openid email https://www.googleapis.com/auth/drive.file` (token disimpan per user & terenkripsi AES-GCM di DB).
+- Halaman login Google **tidak bisa** dibuka di dalam `iframe` — gunakan `window.open` / redirect dari `auth_url`.
+- Dokumen `/edit` di `iframe` bergantung pada sesi Google (cookie pihak ketiga di browser); sediakan selalu tombol fallback **"Buka di Google"** (`web_view_url`).
+
+| Method | Path | Auth | Body / Query | Keterangan |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/google/oauth/url` | Bearer | — | Mengembalikan `{"auth_url": "https://accounts.google.com/..."}` dengan `state` bertanda tangan HMAC |
+| `GET` | `/api/v1/google/oauth/callback` | Browser Redirect | `?code=...&state=...` | Tukar code → simpan refresh token terenkripsi → redirect ke `GOOGLE_OAUTH_SUCCESS_REDIRECT?google_connected=1` |
+| `GET` | `/api/v1/google/oauth/status` | Bearer | — | `{configured, authorized, google_email, granted_scope, has_drive_scope, redirect_url}` |
+| `DELETE` | `/api/v1/google/oauth` | Bearer | — | Putuskan koneksi Google milik user |
+| `GET` | `/api/v1/workspaces/:workspaceId/google/files` | Member | — | Daftar file Google yang tertaut ke workspace |
+| `POST` | `/api/v1/workspaces/:workspaceId/google/files` | Member | `{"title","type":"doc\|sheet\|slide","role":"writer\|reader"}` | Buat file baru di Drive user + share `anyone` (bila diizinkan kebijakan akun) + simpan link. Broadcast `google.file_linked` |
+| `POST` | `/api/v1/workspaces/:workspaceId/google/files/link` | Member | `{"url_or_id","type"?: "doc\|sheet\|slide","title"?: "..."}` | Tautkan link/ID file Google yang sudah ada ke workspace |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/google/files/:linkId` | Member | — | Hapus tautan file dari workspace |

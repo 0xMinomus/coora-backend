@@ -1,29 +1,64 @@
 # Coora — Backend Go + Supabase PostgreSQL
 
 Tim 0xAlpha · STACK 2026 · Semifinal · Penanggung jawab: Art.
-**Bootstrap repository, belum berisi kode aplikasi.**
+Acuan produk/arsitektur: `coora-knowledge` ([PRD](../../docs/coora-knowledge/PRD.md), [TRD](../../docs/coora-knowledge/TRD.md)), pelacakan progres di [PROGRESS.md](PROGRESS.md), dan handoff API di [ENDPOINT.md](ENDPOINT.md).
 
-Baca AGENTS.md sebelum pekerjaan apa pun.
-Clone coora-knowledge di sebelah repo ini, lalu baca PRD.md, TRD.md,
-Coora - Memori Proyek.md dan Coora - Roadmap Semifinal dan Final.md.
-Vault: https://github.com/0xMinomus/coora-knowledge
+Baca [AGENTS.md](AGENTS.md) sebelum pekerjaan apa pun. `AGENTS.md` tidak boleh diedit/dihapus tanpa izin eksplisit Andika.
 
-Sangat boleh membuat catatan Markdown baru di vault mengikuti protokol memori.
-Gunakan branch/worktree knowledge per sesi dan catatan unik per area.
-AGENTS.md tidak boleh diedit/dihapus tanpa izin eksplisit Andika.
+## Prasyarat & Stack
 
-## Mulai build
+- **Go**: `1.27+` (`gin-gonic/gin`, `jackc/pgx/v5`, `golang-jwt/jwt/v5`, `golang.org/x/crypto`, `golang.org/x/net/websocket`)
+- **Database**: Supabase PostgreSQL (**koneksi PostgreSQL langsung / non Data API**, mendukung transaction pooler lewat `DB_SIMPLE_PROTOCOL=true`)
+- **Auth**: Custom auth di Go (bcrypt + access JWT HS256 + refresh token tersimpan hash di PostgreSQL; bukan Supabase Auth)
+- **Real-time**: WebSocket per workspace + LiveKit token signer untuk voice rooms
+- **Google Workspace**: OAuth scope `drive.file` dengan penyimpanan token per-user terenkripsi AES-256-GCM
 
-Konfirmasi versi toolchain, auth, library, kontrak API dan environment dengan tim.
-Pakai kembali eksperimen teruji setelah pemeriksaan.
-Setelah kode dibuat, isi prasyarat, install/run/test/build, konfigurasi publik/secret,
-supported environment, demo access serta known limitations pada README ini.
-Jangan mengklaim aplikasi bisa dijalankan saat belum ada implementasi.
+## Setup, Migrasi & Menjalankan
+
+1. Salin konfigurasi contoh dan isi variabel rahasia lokal (`.env` tidak di-commit):
+
+```sh
+cp .env.example .env
+```
+
+2. Terapkan migrasi SQL ke Supabase PostgreSQL (atau PostgreSQL lokal):
+
+```sh
+go run ./cmd/migrate
+```
+
+3. Jalankan server API (bisa menambahkan `-migrate` untuk menjalankan migrasi otomatis saat startup):
+
+```sh
+go run ./cmd/api
+# atau:
+go run ./cmd/api -migrate
+```
+
+## Pemeriksaan & Build
+
+```sh
+gofmt -l .
+go vet ./...
+go test -v ./...
+go build ./...
+```
+
+## Konfigurasi Environment
+
+Lihat [.env.example](.env.example). Variabel sensitif (`DATABASE_URL`, `JWT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `LIVEKIT_API_SECRET`, `GOOGLE_CLIENT_SECRET`) hanya boleh disimpan di server/environment, bukan di repo atau client.
+
+## Supported Environment & Known Limitations
+
+- **Supported environment**: Linux/macOS/Windows dengan Go 1.27+ dan PostgreSQL 13+ / Supabase PostgreSQL.
+- **Known limitations saat ini**:
+  - Unit test yang lulus menggunakan repository in-memory dan mock server Google; belum dijalankan terhadap instance Supabase PostgreSQL, LiveKit server, atau Google OAuth live.
+  - Fitur AI Gemini (`FD-01` / `FD-03`) sengaja belum diimplementasikan karena masuk kandidat pekerjaan Final Day.
+  - Detail endpoint & payload ada di [ENDPOINT.md](ENDPOINT.md).
 
 ## PDF acuan
 
-references/0xAlpha_Abstract.pdf dan references/Handbook STACK 2026.pdf
-adalah snapshot read-only yang sama dengan vault; lihat references/SHA256SUMS.
+`references/0xAlpha_Abstract.pdf` dan `references/Handbook STACK 2026.pdf` adalah snapshot read-only yang sama dengan vault; lihat `references/SHA256SUMS`.
 
 ## Provenance
 

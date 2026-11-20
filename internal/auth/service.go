@@ -1,0 +1,119 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/mail"
+	"strings"
+	"time"
+)
+
+type Service struct {
+	repo   Repository
+	tokens *TokenManager
+}
+
+func NewService(repo Repository, tokens *TokenManager) *Service {
+	return &Service{repo: repo, tokens: tokens}
+}
+
+func (s *Service) Register(ctx context.Context, email, password, displayName string) (AuthResult, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	displayName = strings.TrimSpace(displayName)
+	if _, err := mail.ParseAddress(email); err != nil {
+		return AuthResult{}, fmt.Errorf("%w: invalid email address", ErrValidation)
+	}
+	if displayName == "" {
+		return AuthResult{}, fmt.Errorf("%w: display_name is required", ErrValidation)
+	}
+	if err := ValidatePasswordStrength(password); err != nil {
+		return AuthResult{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	hash, err := HashPassword(password)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	u, err := s.repo.CreateUser(ctx, email, hash, displayName)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	return s.issueSession(ctx, u)
+}
+
+func (s *Service) Login(ctx context.Context, email, password string) (AuthResult, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || password == "" {
+		return AuthResult{}, ErrInvalidCreds
+	}
+	u, err := s.repo.GetUserByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return AuthResult{}, ErrInvalidCreds
+		}
+		return AuthResult{}, err
+	}
+	if err := VerifyPassword(u.PasswordHash, password); err != nil {
+		return AuthResult{}, ErrInvalidCreds
+	}
+	return s.issueSession(ctx, u)
+}
+
+func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthResult, error) {
+	if strings.TrimSpace(refreshToken) == "" {
+		return AuthResult{}, ErrInvalidToken
+	}
+	hash := HashToken(refreshToken)
+	rec, err := s.repo.GetRefreshToken(ctx, hash)
+	if err != nil {
+		return AuthResult{}, ErrInvalidToken
+	}
+	if rec.RevokedAt != nil || time.Now().UTC().After(rec.ExpiresAt) {
+		return AuthResult{}, ErrInvalidToken
+	}
+	if err := s.repo.RevokeRefreshToken(ctx, hash); err != nil {
+		return AuthResult{}, err
+	}
+	u, err := s.repo.GetUserByID(ctx, rec.UserID)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	return s.issueSession(ctx, u)
+}
+
+func (s *Service) Logout(ctx context.Context, refreshToken string) error {
+	if strings.TrimSpace(refreshToken) == "" {
+		return nil
+	}
+	return s.repo.RevokeRefreshToken(ctx, HashToken(refreshToken))
+}
+
+func (s *Service) Me(ctx context.Context, userID string) (User, error) {
+	return s.repo.GetUserByID(ctx, userID)
+}
+
+func (s *Service) UpdateProfile(ctx context.Context, userID, displayName, avatarURL string) (User, error) {
+	return s.repo.UpdateProfile(ctx, userID, displayName, avatarURL)
+}
+
+func (s *Service) issueSession(ctx context.Context, u User) (AuthResult, error) {
+	access, exp, err := s.tokens.IssueAccessToken(u)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	plainRefresh, refreshHash, refreshExp, err := s.tokens.GenerateRefreshToken()
+	if err != nil {
+		return AuthResult{}, err
+	}
+	if err := s.repo.SaveRefreshToken(ctx, u.ID, refreshHash, refreshExp); err != nil {
+		return AuthResult{}, err
+	}
+	return AuthResult{
+		AccessToken:  access,
+		RefreshToken: plainRefresh,
+		TokenType:    "Bearer",
+		ExpiresAt:    exp,
+		User:         u,
+	}, nil
+}
