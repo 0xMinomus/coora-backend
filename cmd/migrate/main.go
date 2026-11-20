@@ -1,0 +1,36 @@
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/0xMinomus/coora-backend/internal/config"
+	"github.com/0xMinomus/coora-backend/internal/db"
+	"github.com/0xMinomus/coora-backend/migrations"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := db.ConnectPool(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
+	if err != nil {
+		log.Fatalf("postgres connect: %v", err)
+	}
+	defer pool.Close()
+
+	applied, err := db.ApplyUpMigrations(ctx, pool, migrations.FS)
+	if err != nil {
+		log.Fatalf("apply migrations: %v", err)
+	}
+	if len(applied) == 0 {
+		log.Println("database already up to date")
+		return
+	}
+	log.Printf("applied migrations: %v", applied)
+}

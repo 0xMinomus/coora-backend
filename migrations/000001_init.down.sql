@@ -1,0 +1,13 @@
+DROP TABLE IF EXISTS voice_sessions;
+DROP TABLE IF EXISTS google_file_links;
+DROP TABLE IF EXISTS oauth_connections;
+DROP TABLE IF EXISTS reminders;
+DROP TABLE IF EXISTS schedule_availabilities;
+DROP TABLE IF EXISTS schedules;
+DROP TABLE IF EXISTS messages;
+DROP TABLE IF EXISTS tasks;
+DROP TABLE IF EXISTS invitations;
+DROP TABLE IF EXISTS workspace_members;
+DROP TABLE IF EXISTS workspaces;
+DROP TABLE IF EXISTS refresh_tokens;
+DROP TABLE IF EXISTS users;

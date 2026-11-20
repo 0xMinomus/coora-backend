@@ -1,0 +1,72 @@
+package server
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/0xMinomus/coora-backend/internal/auth"
+	"github.com/0xMinomus/coora-backend/internal/chat"
+	"github.com/0xMinomus/coora-backend/internal/config"
+	"github.com/0xMinomus/coora-backend/internal/google"
+	"github.com/0xMinomus/coora-backend/internal/httputil"
+	"github.com/0xMinomus/coora-backend/internal/realtime"
+	"github.com/0xMinomus/coora-backend/internal/schedule"
+	"github.com/0xMinomus/coora-backend/internal/task"
+	"github.com/0xMinomus/coora-backend/internal/workspace"
+	"github.com/gin-gonic/gin"
+)
+
+type Deps struct {
+	Config        *config.Config
+	TokenManager  *auth.TokenManager
+	AuthHandler   *auth.Handler
+	WorkspaceRepo workspace.Repository
+	WorkspaceH    *workspace.Handler
+	TaskH         *task.Handler
+	ChatH         *chat.Handler
+	ScheduleH     *schedule.Handler
+	RealtimeH     *realtime.Handler
+	GoogleH       *google.Handler
+	DBHealthCheck func() error
+}
+
+func NewRouter(d Deps) *gin.Engine {
+	gin.SetMode(d.Config.GinMode)
+	r := gin.New()
+	r.Use(gin.Logger(), gin.Recovery(), httputil.RequestIDMiddleware(), httputil.CORSMiddleware(d.Config.CORSAllowedOrigins))
+
+	api := r.Group("/api/v1")
+	api.GET("/health", func(c *gin.Context) {
+		dbStatus := "ok"
+		statusCode := http.StatusOK
+		if d.DBHealthCheck != nil {
+			if err := d.DBHealthCheck(); err != nil {
+				dbStatus = "unreachable"
+				statusCode = http.StatusServiceUnavailable
+			}
+		}
+		httputil.JSON(c, statusCode, gin.H{
+			"status": "ok",
+			"db":     dbStatus,
+			"time":   time.Now().UTC(),
+		})
+	})
+
+	authMW := auth.RequireAuth(d.TokenManager)
+	d.AuthHandler.RegisterRoutes(api, authMW)
+	d.GoogleH.RegisterRoutes(api, authMW)
+	d.RealtimeH.RegisterWSRoute(api)
+
+	protected := api.Group("", authMW)
+	d.WorkspaceH.RegisterRootRoutes(protected)
+
+	wsGroup := protected.Group("/workspaces/:workspaceId", workspace.RequireMember(d.WorkspaceRepo))
+	d.WorkspaceH.RegisterWorkspaceRoutes(wsGroup)
+	d.TaskH.RegisterRoutes(wsGroup)
+	d.ChatH.RegisterRoutes(wsGroup)
+	d.ScheduleH.RegisterRoutes(wsGroup)
+	d.RealtimeH.RegisterVoiceRoutes(wsGroup)
+	d.GoogleH.RegisterWorkspaceRoutes(wsGroup)
+
+	return r
+}
