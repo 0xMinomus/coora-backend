@@ -36,6 +36,40 @@ Jangan hanya meninggalkan informasi penting dalam chat AI.
 Tulis fakta/hasil uji aktual; bedakan usulan, mock, eksperimen dan fitur terintegrasi.
 Bila tidak dapat push/merge memori, laporkan path/branch/PR dan status belum sinkron.
 
+## Publikasi memori otomatis — wajib setelah pekerjaan bermakna
+
+Andika mengizinkan alur ini pada 20 November 2026. Tanpa menunggu perintah
+commit/push tambahan, AI wajib menuntaskan publikasi catatan rutin milik sesi sendiri
+ke repository coora-knowledge setelah perubahan bermakna, hasil uji, keputusan atau handoff.
+Otomatisasi ini khusus memori knowledge; tidak mengizinkan push kode produk tanpa konteks tugas.
+
+1. Gunakan worktree/branch knowledge unik sesuai area; baca protokol memori terlebih dahulu.
+2. Buat catatan Markdown unik melalui tools/new_memory.py; tulis bukti, status, sumber,
+   commit/PR kode bila ada, keterbatasan dan handoff. Jangan membuat catatan kosong/berulang.
+3. Periksa diff dan staged files agar hanya berkas sesi sendiri yang masuk; jangan ikut
+   mengirim secret, data pribadi, pekerjaan orang lain, PDF atau dokumen inti tanpa izin terkait.
+   Jalankan tools/check_vault.py; jika lulus, stage path eksplisit dan buat commit deskriptif.
+4. Fetch origin, sinkronkan branch dengan origin/main tanpa force-push, validasi ulang jika
+   isi berubah, lalu push branch knowledge. Buat atau gunakan PR sesi itu ke main dan
+   tunggu pemeriksaan wajib pada head commit terbaru.
+5. Untuk PR yang hanya berisi catatan rutin sendiri, tanpa konflik/keputusan terbuka/review
+   wajib yang belum terpenuhi, gabungkan melalui PR normal setelah pemeriksaan berhasil.
+   Gunakan gh pr merge --squash --match-head-commit SHA_TERUJI; verifikasi state MERGED
+   dan commit tercantum pada origin/main. Jangan menyatakan terkirim ke main hanya karena push.
+6. Laporkan path catatan, branch, commit dan URL PR beserta status aktual:
+   lokal saja, pushed/PR pending, atau merged ke main.
+
+PRD/TRD, scope lintas domain, AGENTS.md dan dokumen inti bukan catatan rutin yang boleh
+langsung digabung otomatis. Izin khusus Andika dan koordinasi/review tetap berlaku.
+Jangan push langsung ke main, memakai --admin, melemahkan proteksi, force-push, reset/stash
+pekerjaan orang lain atau menyelesaikan konflik makna dengan overwrite.
+Jika akses/network/auth/tool/CI/review menghalangi, simpan kemajuan, laporkan kendala
+serta langkah selanjutnya; jangan mengarang sukses atau mengulang tanpa batas.
+Git, Python dan akses GitHub harus tersedia; gunakan gh yang sudah login untuk PR,
+atau konektor GitHub yang setara. Tetap patuhi sandbox dan persetujuan environment AI.
+Instruksi ini bekerja ketika AI menjalankan tugas, bukan daemon pengunggah semua edit Obsidian.
+tools/auto_sync.py tetap hanya mengambil pembaruan; AI lain harus membaca ulang memori terbaru.
+
 ## Hindari tabrakan frontend/backend
 
 Gunakan worktree dan branch knowledge sendiri per agen/sesi:
