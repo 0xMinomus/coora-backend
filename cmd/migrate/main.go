@@ -22,13 +22,13 @@ func main() {
 	if migURL == "" {
 		migURL = cfg.DatabaseURL
 	}
-	pool, err := db.ConnectPool(ctx, migURL, false)
+	gdb, err := db.ConnectGORM(ctx, migURL, false)
 	if err != nil {
 		log.Fatalf("postgres connect: %v", err)
 	}
-	defer pool.Close()
+	defer func() { _ = db.Close(gdb) }()
 
-	applied, err := db.ApplyUpMigrations(ctx, pool, migrations.FS)
+	applied, err := db.ApplyUpMigrations(ctx, gdb, migrations.FS)
 	if err != nil {
 		log.Fatalf("apply migrations: %v", err)
 	}

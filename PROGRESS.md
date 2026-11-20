@@ -6,7 +6,7 @@ Terakhir diperbarui: 2026-11-20 · Penanggung jawab: Art · Acuan produk/teknis:
 
 ## Keputusan Arsitektur Aktif (2026-11-20)
 - **Bahasa & HTTP Framework**: Go (`gin-gonic/gin`)
-- **Database**: Supabase PostgreSQL (**non Data API** — koneksi langsung PostgreSQL via `pgx/v5` pool + migrasi SQL)
+- **Database**: Supabase PostgreSQL (**non Data API** — koneksi langsung PostgreSQL via **GORM** `gorm.io/gorm` + `gorm.io/driver/postgres` dengan `PreferSimpleProtocol` + migrasi SQL)
 - **Autentikasi**: Custom auth di Go (email + password hash `bcrypt`, access JWT HS256 + refresh token tersimpan hash di DB; **bukan** Supabase Auth)
 - **Real-time (TODO / Deferred — Non-Vercel)**: WebSocket hub & LiveKit voice token sudah di-scaffold secara kode, namun **ditandai TODO / bukan prioritas tahap awal** karena memerlukan host non-serverless (tidak bisa berjalan di Vercel serverless functions) dan setup server LiveKit terpisah.
 - **Google Workspace Integration**: Adaptasi PoC `backend.bak/poc-google-embed` (OAuth scope `drive.file`, penyimpanan token per-user terenkripsi AES-256-GCM di DB, `files.create` & `permissions.create` + link file Docs/Sheets/Slides dengan `embed_url`, `preview_url`, `web_view_url`).

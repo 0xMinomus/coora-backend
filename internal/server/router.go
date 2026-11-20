@@ -35,6 +35,9 @@ func NewRouter(d Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery(), httputil.RequestIDMiddleware(), httputil.CORSMiddleware(d.Config.CORSAllowedOrigins))
 
+	// Compatibility alias for Google Cloud OAuth redirect URI configured during poc-google-embed.
+	r.GET("/auth/google/callback", d.GoogleH.CallbackHandler())
+
 	api := r.Group("/api/v1")
 	api.GET("/health", func(c *gin.Context) {
 		dbStatus := "ok"

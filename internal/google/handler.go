@@ -35,6 +35,11 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
 	g.DELETE("/oauth", h.disconnect)
 }
 
+// CallbackHandler exposes the OAuth callback so root aliases (e.g. /auth/google/callback) can reuse it.
+func (h *Handler) CallbackHandler() gin.HandlerFunc {
+	return h.oauthCallback
+}
+
 func (h *Handler) RegisterWorkspaceRoutes(wsGroup *gin.RouterGroup) {
 	wsGroup.GET("/google/files", h.listFiles)
 	wsGroup.POST("/google/files", h.createFile)

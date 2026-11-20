@@ -6,9 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
 type Repository interface {
@@ -22,109 +21,143 @@ type Repository interface {
 	RevokeRefreshToken(ctx context.Context, tokenHash string) error
 }
 
-type PostgresRepository struct {
-	pool *pgxpool.Pool
+type userRow struct {
+	ID           string    `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	Email        string    `gorm:"column:email;uniqueIndex"`
+	PasswordHash string    `gorm:"column:password_hash"`
+	DisplayName  string    `gorm:"column:display_name"`
+	AvatarURL    string    `gorm:"column:avatar_url"`
+	CreatedAt    time.Time `gorm:"column:created_at"`
+	UpdatedAt    time.Time `gorm:"column:updated_at"`
 }
 
-func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
-	return &PostgresRepository{pool: pool}
+func (userRow) TableName() string { return "users" }
+
+func (r userRow) toDomain() User {
+	return User{
+		ID:           r.ID,
+		Email:        r.Email,
+		PasswordHash: r.PasswordHash,
+		DisplayName:  r.DisplayName,
+		AvatarURL:    r.AvatarURL,
+		CreatedAt:    r.CreatedAt,
+		UpdatedAt:    r.UpdatedAt,
+	}
 }
 
-func (r *PostgresRepository) CreateUser(ctx context.Context, email, passwordHash, displayName string) (User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO users (email, password_hash, display_name)
-		VALUES ($1, $2, $3)
-		RETURNING id, email, password_hash, display_name, avatar_url, created_at, updated_at
-	`, strings.ToLower(strings.TrimSpace(email)), passwordHash, strings.TrimSpace(displayName)).Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.AvatarURL, &u.CreatedAt, &u.UpdatedAt,
-	)
-	if err != nil {
+type refreshTokenRow struct {
+	ID        string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	UserID    string     `gorm:"column:user_id"`
+	TokenHash string     `gorm:"column:token_hash"`
+	ExpiresAt time.Time  `gorm:"column:expires_at"`
+	RevokedAt *time.Time `gorm:"column:revoked_at"`
+	CreatedAt time.Time  `gorm:"column:created_at"`
+}
+
+func (refreshTokenRow) TableName() string { return "refresh_tokens" }
+
+type GormRepository struct {
+	db *gorm.DB
+}
+
+func NewGormRepository(db *gorm.DB) *GormRepository {
+	return &GormRepository{db: db}
+}
+
+func (r *GormRepository) CreateUser(ctx context.Context, email, passwordHash, displayName string) (User, error) {
+	row := userRow{
+		Email:        strings.ToLower(strings.TrimSpace(email)),
+		PasswordHash: passwordHash,
+		DisplayName:  strings.TrimSpace(displayName),
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return User{}, ErrEmailTaken
 		}
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return User{}, ErrEmailTaken
+		}
 		return User{}, err
 	}
-	return u, nil
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) GetUserByEmail(ctx context.Context, email string) (User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, email, password_hash, display_name, avatar_url, created_at, updated_at
-		FROM users
-		WHERE email = $1
-	`, strings.ToLower(strings.TrimSpace(email))).Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.AvatarURL, &u.CreatedAt, &u.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) GetUserByEmail(ctx context.Context, email string) (User, error) {
+	var row userRow
+	err := r.db.WithContext(ctx).
+		Where("email = ?", strings.ToLower(strings.TrimSpace(email))).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return User{}, ErrUserNotFound
 	}
-	return u, err
+	if err != nil {
+		return User{}, err
+	}
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) GetUserByID(ctx context.Context, id string) (User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, email, password_hash, display_name, avatar_url, created_at, updated_at
-		FROM users
-		WHERE id = $1
-	`, id).Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.AvatarURL, &u.CreatedAt, &u.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) GetUserByID(ctx context.Context, id string) (User, error) {
+	var row userRow
+	err := r.db.WithContext(ctx).Where("id = ?", id).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return User{}, ErrUserNotFound
 	}
-	return u, err
+	if err != nil {
+		return User{}, err
+	}
+	return row.toDomain(), nil
 }
 
-func (r *PostgresRepository) UpdateProfile(ctx context.Context, id, displayName, avatarURL string) (User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx, `
-		UPDATE users
-		SET display_name = COALESCE(NULLIF($2, ''), display_name),
-		    avatar_url = COALESCE($3, avatar_url),
-		    updated_at = NOW()
-		WHERE id = $1
-		RETURNING id, email, password_hash, display_name, avatar_url, created_at, updated_at
-	`, id, strings.TrimSpace(displayName), avatarURL).Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.AvatarURL, &u.CreatedAt, &u.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) UpdateProfile(ctx context.Context, id, displayName, avatarURL string) (User, error) {
+	updates := map[string]any{
+		"avatar_url": avatarURL,
+		"updated_at": gorm.Expr("NOW()"),
+	}
+	if trimmed := strings.TrimSpace(displayName); trimmed != "" {
+		updates["display_name"] = trimmed
+	}
+	res := r.db.WithContext(ctx).Model(&userRow{}).Where("id = ?", id).Updates(updates)
+	if res.Error != nil {
+		return User{}, res.Error
+	}
+	if res.RowsAffected == 0 {
 		return User{}, ErrUserNotFound
 	}
-	return u, err
+	return r.GetUserByID(ctx, id)
 }
 
-func (r *PostgresRepository) SaveRefreshToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
-		VALUES ($1, $2, $3)
-	`, userID, tokenHash, expiresAt)
-	return err
+func (r *GormRepository) SaveRefreshToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
+	row := refreshTokenRow{
+		UserID:    userID,
+		TokenHash: tokenHash,
+		ExpiresAt: expiresAt,
+	}
+	return r.db.WithContext(ctx).Create(&row).Error
 }
 
-func (r *PostgresRepository) GetRefreshToken(ctx context.Context, tokenHash string) (RefreshTokenRecord, error) {
-	var rec RefreshTokenRecord
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, user_id, token_hash, expires_at, revoked_at, created_at
-		FROM refresh_tokens
-		WHERE token_hash = $1
-	`, tokenHash).Scan(
-		&rec.ID, &rec.UserID, &rec.TokenHash, &rec.ExpiresAt, &rec.RevokedAt, &rec.CreatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *GormRepository) GetRefreshToken(ctx context.Context, tokenHash string) (RefreshTokenRecord, error) {
+	var row refreshTokenRow
+	err := r.db.WithContext(ctx).Where("token_hash = ?", tokenHash).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return RefreshTokenRecord{}, ErrInvalidToken
 	}
-	return rec, err
+	if err != nil {
+		return RefreshTokenRecord{}, err
+	}
+	return RefreshTokenRecord{
+		ID:        row.ID,
+		UserID:    row.UserID,
+		TokenHash: row.TokenHash,
+		ExpiresAt: row.ExpiresAt,
+		RevokedAt: row.RevokedAt,
+		CreatedAt: row.CreatedAt,
+	}, nil
 }
 
-func (r *PostgresRepository) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
-	_, err := r.pool.Exec(ctx, `
-		UPDATE refresh_tokens
-		SET revoked_at = NOW()
-		WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash)
-	return err
+func (r *GormRepository) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
+	return r.db.WithContext(ctx).
+		Model(&refreshTokenRow{}).
+		Where("token_hash = ? AND revoked_at IS NULL", tokenHash).
+		Update("revoked_at", gorm.Expr("NOW()")).Error
 }

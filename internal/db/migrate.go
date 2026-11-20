@@ -7,12 +7,16 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
 // ApplyUpMigrations executes *.up.sql files in lexical order and records them in schema_migrations.
-func ApplyUpMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]string, error) {
-	if _, err := pool.Exec(ctx, `
+func ApplyUpMigrations(ctx context.Context, gdb *gorm.DB, fsys fs.FS) ([]string, error) {
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version    TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -37,7 +41,7 @@ func ApplyUpMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]s
 	for _, name := range files {
 		version := strings.TrimSuffix(name, ".up.sql")
 		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, version).Scan(&exists); err != nil {
+		if err := sqlDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, version).Scan(&exists); err != nil {
 			return applied, fmt.Errorf("check migration %s: %w", version, err)
 		}
 		if exists {
@@ -47,19 +51,19 @@ func ApplyUpMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]s
 		if err != nil {
 			return applied, fmt.Errorf("read migration %s: %w", name, err)
 		}
-		tx, err := pool.Begin(ctx)
+		tx, err := sqlDB.BeginTx(ctx, nil)
 		if err != nil {
 			return applied, err
 		}
-		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
-			_ = tx.Rollback(ctx)
+		if _, err := tx.ExecContext(ctx, string(sqlBytes)); err != nil {
+			_ = tx.Rollback()
 			return applied, fmt.Errorf("exec migration %s: %w", name, err)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, version); err != nil {
-			_ = tx.Rollback(ctx)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, version); err != nil {
+			_ = tx.Rollback()
 			return applied, fmt.Errorf("record migration %s: %w", name, err)
 		}
-		if err := tx.Commit(ctx); err != nil {
+		if err := tx.Commit(); err != nil {
 			return applied, err
 		}
 		applied = append(applied, version)
