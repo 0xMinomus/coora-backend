@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,13 +13,24 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// LifecycleHook reacts to task status/deadline/assignee changes (e.g., cancelling reminders or notifying assignees).
+type LifecycleHook interface {
+	OnTaskCompletedOrDeadlineChanged(ctx context.Context, taskID string)
+	OnTaskAssigned(ctx context.Context, t Task, actorID string)
+}
+
 type Handler struct {
 	repo        Repository
 	broadcaster realtime.Broadcaster
+	hook        LifecycleHook
 }
 
 func NewHandler(repo Repository, broadcaster realtime.Broadcaster) *Handler {
 	return &Handler{repo: repo, broadcaster: broadcaster}
+}
+
+func NewHandlerWithHook(repo Repository, broadcaster realtime.Broadcaster, hook LifecycleHook) *Handler {
+	return &Handler{repo: repo, broadcaster: broadcaster, hook: hook}
 }
 
 func (h *Handler) RegisterRoutes(wsGroup *gin.RouterGroup) {
@@ -122,6 +134,9 @@ func (h *Handler) createTask(c *gin.Context) {
 		return
 	}
 
+	if h.hook != nil {
+		h.hook.OnTaskAssigned(c.Request.Context(), created, auth.UserID(c))
+	}
 	if h.broadcaster != nil {
 		h.broadcaster.Broadcast(wsID, "task.created", auth.UserID(c), created)
 	}
@@ -197,6 +212,14 @@ func (h *Handler) updateTask(c *gin.Context) {
 		return
 	}
 
+	if h.hook != nil {
+		if updated.Status == StatusCompleted || req.DueAt != nil || req.ClearDueAt {
+			h.hook.OnTaskCompletedOrDeadlineChanged(c.Request.Context(), updated.ID)
+		}
+		if req.AssigneeID != nil && *req.AssigneeID != "" {
+			h.hook.OnTaskAssigned(c.Request.Context(), updated, auth.UserID(c))
+		}
+	}
 	if h.broadcaster != nil {
 		h.broadcaster.Broadcast(wsID, "task.updated", auth.UserID(c), updated)
 	}
