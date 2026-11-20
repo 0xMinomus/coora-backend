@@ -50,10 +50,11 @@ Lihat [.env.example](.env.example). Variabel sensitif (`DATABASE_URL`, `JWT_SECR
 
 ## Supported Environment & Known Limitations
 
-- **Supported environment**: Linux/macOS/Windows dengan Go 1.27+ dan PostgreSQL 13+ / Supabase PostgreSQL.
+- **Supported environment**: Linux/macOS/Windows dengan Go 1.27+ dan PostgreSQL 13+ / Supabase PostgreSQL (`DATABASE_URL` transaction pooler + `DIRECT_URL` session pooler untuk migrasi).
 - **Known limitations saat ini**:
-  - Unit test yang lulus menggunakan repository in-memory dan mock server Google; belum dijalankan terhadap instance Supabase PostgreSQL, LiveKit server, atau Google OAuth live.
-  - Fitur AI Gemini (`FD-01` / `FD-03`) sengaja belum diimplementasikan karena masuk kandidat pekerjaan Final Day.
+  - **Real-time (WebSocket & LiveKit)** ditandai **TODO** dan memerlukan hosting stateful non-Vercel (VPS/Cloud Run/Railway/Fly.io), belum menjadi prioritas integrasi awal.
+  - Uji live terhadap Google OAuth create-file (`GOOGLE_CLIENT_ID`/`SECRET`) dan LiveKit server belum dijalankan; alur link/embed Docs/Sheets/Slides, Auth, Workspace, dan Kanban sudah terverifikasi terhadap Supabase PostgreSQL live (`RUN_LIVE_DB_TEST=1`).
+  - Fitur AI Gemini & paket Final Day (`Final 1`–`Final 3`) sengaja belum diimplementasikan.
   - Detail endpoint & payload ada di [ENDPOINT.md](ENDPOINT.md).
 
 ## PDF acuan

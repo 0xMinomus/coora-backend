@@ -61,6 +61,7 @@ type FileLink struct {
 	MimeType     string    `json:"mime_type"`
 	WebViewURL   string    `json:"web_view_url"`
 	EmbedURL     string    `json:"embed_url"`
+	PreviewURL   string    `json:"preview_url"`
 	SharedAnyone bool      `json:"shared_anyone"`
 	ShareError   string    `json:"share_error,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`

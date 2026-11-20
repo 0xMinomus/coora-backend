@@ -78,6 +78,9 @@ func (r *PostgresRepository) UpsertFileLink(ctx context.Context, link FileLink) 
 		&out.Title, &out.MimeType, &out.WebViewURL, &out.EmbedURL, &out.SharedAnyone, &out.CreatedAt,
 	)
 	out.ShareError = link.ShareError
+	if kind, ok := FileKinds[out.FileType]; ok {
+		out.PreviewURL = kind.EditBase + out.GoogleFileID + "/preview"
+	}
 	return out, err
 }
 
@@ -101,6 +104,9 @@ func (r *PostgresRepository) ListFileLinks(ctx context.Context, workspaceID stri
 			&l.Title, &l.MimeType, &l.WebViewURL, &l.EmbedURL, &l.SharedAnyone, &l.CreatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if kind, ok := FileKinds[l.FileType]; ok {
+			l.PreviewURL = kind.EditBase + l.GoogleFileID + "/preview"
 		}
 		out = append(out, l)
 	}

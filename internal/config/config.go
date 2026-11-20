@@ -20,6 +20,7 @@ type Config struct {
 	CORSAllowedOrigins []string
 
 	DatabaseURL      string
+	DirectURL        string
 	DBSimpleProtocol bool
 
 	JWTSecret     string
@@ -47,6 +48,7 @@ func Load() (*Config, error) {
 		GinMode:                  envOr("GIN_MODE", "debug"),
 		CORSAllowedOrigins:       splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
 		DatabaseURL:              strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DirectURL:                strings.TrimSpace(os.Getenv("DIRECT_URL")),
 		DBSimpleProtocol:         envBool("DB_SIMPLE_PROTOCOL", true),
 		JWTSecret:                strings.TrimSpace(os.Getenv("JWT_SECRET")),
 		JWTAccessTTL:             time.Duration(envInt("JWT_ACCESS_TTL_MINUTES", 60)) * time.Minute,
