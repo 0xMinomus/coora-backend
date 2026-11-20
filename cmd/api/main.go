@@ -43,12 +43,28 @@ func main() {
 	defer pool.Close()
 
 	if *autoMigrate {
-		applied, err := db.ApplyUpMigrations(ctx, pool, migrations.FS)
-		if err != nil {
-			log.Fatalf("migrations: %v", err)
-		}
-		if len(applied) > 0 {
-			log.Printf("applied migrations: %v", applied)
+		migURL := cfg.DirectURL
+		if migURL != "" && migURL != cfg.DatabaseURL {
+			migPool, err := db.ConnectPool(ctx, migURL, false)
+			if err != nil {
+				log.Fatalf("migration connect: %v", err)
+			}
+			applied, err := db.ApplyUpMigrations(ctx, migPool, migrations.FS)
+			migPool.Close()
+			if err != nil {
+				log.Fatalf("migrations: %v", err)
+			}
+			if len(applied) > 0 {
+				log.Printf("applied migrations: %v", applied)
+			}
+		} else {
+			applied, err := db.ApplyUpMigrations(ctx, pool, migrations.FS)
+			if err != nil {
+				log.Fatalf("migrations: %v", err)
+			}
+			if len(applied) > 0 {
+				log.Printf("applied migrations: %v", applied)
+			}
 		}
 	}
 

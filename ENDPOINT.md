@@ -123,7 +123,9 @@ Priority valid: `low`, `medium`, `high`.
 
 ---
 
-## 8. Real-time: WebSocket & LiveKit Voice
+## 8. Real-time: WebSocket & LiveKit Voice *(TODO / Non-Vercel Deployment)*
+
+> **Catatan Infrastruktur**: Endpoint WebSocket & LiveKit di bawah sudah di-scaffold pada Go server, namun ditandai **TODO / bukan prioritas tahap awal** karena memerlukan hosting stateful (bukan serverless Vercel). Fitur REST inti (Auth, Workspace, Kanban, Chat history, Schedule, Google Docs link/embed) tetap berjalan penuh secara stateless.
 
 ### A. WebSocket Workspace Events
 - **URL**: `ws(s)://<host>/api/v1/workspaces/:workspaceId/ws?token=<access_token>` (atau header `Authorization: Bearer <access_token>`).
@@ -155,7 +157,7 @@ Priority valid: `low`, `medium`, `high`.
 Mengikuti temuan `backend.bak/poc-google-embed/FINDINGS.md`:
 - OAuth memakai scope `openid email https://www.googleapis.com/auth/drive.file` (token disimpan per user & terenkripsi AES-GCM di DB).
 - Halaman login Google **tidak bisa** dibuka di dalam `iframe` — gunakan `window.open` / redirect dari `auth_url`.
-- Dokumen `/edit` di `iframe` bergantung pada sesi Google (cookie pihak ketiga di browser); sediakan selalu tombol fallback **"Buka di Google"** (`web_view_url`).
+- Dokumen `/edit` (`embed_url`) di `iframe` bergantung pada sesi Google (cookie pihak ketiga di browser, andal di Chrome/Chromium); gunakan `preview_url` (`/preview`) untuk fallback read-only lintas browser, dan sediakan selalu tombol **"Buka di Google"** (`web_view_url`).
 
 | Method | Path | Auth | Body / Query | Keterangan |
 | --- | --- | --- | --- | --- |

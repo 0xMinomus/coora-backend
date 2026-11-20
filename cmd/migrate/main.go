@@ -18,7 +18,11 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	pool, err := db.ConnectPool(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
+	migURL := cfg.DirectURL
+	if migURL == "" {
+		migURL = cfg.DatabaseURL
+	}
+	pool, err := db.ConnectPool(ctx, migURL, false)
 	if err != nil {
 		log.Fatalf("postgres connect: %v", err)
 	}

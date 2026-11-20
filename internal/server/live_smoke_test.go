@@ -1,0 +1,265 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/0xMinomus/coora-backend/internal/auth"
+	"github.com/0xMinomus/coora-backend/internal/chat"
+	"github.com/0xMinomus/coora-backend/internal/config"
+	"github.com/0xMinomus/coora-backend/internal/db"
+	"github.com/0xMinomus/coora-backend/internal/google"
+	"github.com/0xMinomus/coora-backend/internal/realtime"
+	"github.com/0xMinomus/coora-backend/internal/schedule"
+	"github.com/0xMinomus/coora-backend/internal/task"
+	"github.com/0xMinomus/coora-backend/internal/workspace"
+	"github.com/google/uuid"
+)
+
+func TestLiveSupabaseSmoke(t *testing.T) {
+	if os.Getenv("RUN_LIVE_DB_TEST") != "1" {
+		t.Skip("set RUN_LIVE_DB_TEST=1 to run live Supabase PostgreSQL smoke test")
+	}
+
+	// Ensure .env in repo root is picked up when running from internal/server.
+	if os.Getenv("DATABASE_URL") == "" {
+		_ = os.Chdir("../..")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := db.ConnectPool(ctx, cfg.DatabaseURL, cfg.DBSimpleProtocol)
+	if err != nil {
+		t.Fatalf("db.ConnectPool (transaction pooler): %v", err)
+	}
+	defer pool.Close()
+
+	tokenMgr := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
+	authRepo := auth.NewPostgresRepository(pool)
+	authSvc := auth.NewService(authRepo, tokenMgr)
+	wsRepo := workspace.NewPostgresRepository(pool)
+	hub := realtime.NewHub()
+	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
+	voiceRepo := realtime.NewPostgresVoiceRepository(pool)
+	taskRepo := task.NewPostgresRepository(pool)
+	chatRepo := chat.NewPostgresRepository(pool)
+	schedRepo := schedule.NewPostgresRepository(pool)
+	googleRepo := google.NewPostgresRepository(pool)
+	googleSvc := google.NewService(google.ServiceConfig{
+		ClientID:     cfg.GoogleClientID,
+		ClientSecret: cfg.GoogleClientSecret,
+		RedirectURL:  cfg.GoogleRedirectURL,
+		StateSecret:  []byte(cfg.JWTSecret),
+		TokenEncKey:  cfg.TokenEncryptionKey,
+	}, googleRepo)
+
+	router := NewRouter(Deps{
+		Config:        cfg,
+		TokenManager:  tokenMgr,
+		AuthHandler:   auth.NewHandler(authSvc),
+		WorkspaceRepo: wsRepo,
+		WorkspaceH:    workspace.NewHandler(wsRepo),
+		TaskH:         task.NewHandler(taskRepo, hub),
+		ChatH:         chat.NewHandler(chatRepo, hub),
+		ScheduleH:     schedule.NewHandler(schedRepo, hub),
+		RealtimeH:     realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo),
+		GoogleH:       google.NewHandler(googleSvc, hub, cfg.GoogleOAuthSuccessTarget),
+		DBHealthCheck: func() error {
+			return pool.Ping(ctx)
+		},
+	})
+
+	doReq := func(method, path, bearer string, body any) *httptest.ResponseRecorder {
+		var rBody *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rBody = bytes.NewReader(b)
+		} else {
+			rBody = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rBody)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	tag := uuid.NewString()[:8]
+	email1 := "smoke1-" + tag + "@coora.test"
+	email2 := "smoke2-" + tag + "@coora.test"
+	var user1ID, user2ID, wsID string
+
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		if wsID != "" {
+			_, _ = pool.Exec(cleanCtx, `DELETE FROM workspaces WHERE id = $1`, wsID)
+		}
+		if user1ID != "" {
+			_, _ = pool.Exec(cleanCtx, `DELETE FROM users WHERE id = $1`, user1ID)
+		}
+		if user2ID != "" {
+			_, _ = pool.Exec(cleanCtx, `DELETE FROM users WHERE id = $1`, user2ID)
+		}
+	})
+
+	// 1. Health check
+	w := doReq(http.MethodGet, "/api/v1/health", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"db":"ok"`) {
+		t.Fatalf("health check failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. Register user 1 & user 2
+	w = doReq(http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+		"email": email1, "password": "Password123!", "display_name": "Smoke Owner",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("register user1 failed: %d %s", w.Code, w.Body.String())
+	}
+	var auth1 struct {
+		Data auth.AuthResult `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &auth1)
+	user1ID = auth1.Data.User.ID
+
+	w = doReq(http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+		"email": email2, "password": "Password123!", "display_name": "Smoke Member",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("register user2 failed: %d %s", w.Code, w.Body.String())
+	}
+	var auth2 struct {
+		Data auth.AuthResult `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &auth2)
+	user2ID = auth2.Data.User.ID
+
+	// 3. Login + /me + Refresh rotation
+	w = doReq(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"email": email1, "password": "Password123!",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodGet, "/api/v1/auth/me", auth1.Data.AccessToken, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("/me failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodPost, "/api/v1/auth/refresh", "", map[string]string{
+		"refresh_token": auth1.Data.RefreshToken,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("refresh failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 4. Workspace + Invitation + Isolation
+	w = doReq(http.MethodPost, "/api/v1/workspaces", auth1.Data.AccessToken, map[string]string{
+		"name": "Smoke Space " + tag, "description": "Live DB test",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create workspace failed: %d %s", w.Code, w.Body.String())
+	}
+	var wsResp struct {
+		Data workspace.Workspace `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &wsResp)
+	wsID = wsResp.Data.ID
+
+	// Non-member blocked
+	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/tasks", auth2.Data.AccessToken, nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-member, got %d", w.Code)
+	}
+
+	// Invite & accept
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/invitations", auth1.Data.AccessToken, map[string]any{
+		"email": email2, "role": "member",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create invite failed: %d %s", w.Code, w.Body.String())
+	}
+	var invResp struct {
+		Data workspace.CreatedInvitation `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &invResp)
+
+	w = doReq(http.MethodPost, "/api/v1/invitations/accept", auth2.Data.AccessToken, map[string]string{
+		"token": invResp.Data.Token,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("accept invite failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 5. Kanban Task CRUD + Move + Optimistic Lock
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/tasks", auth1.Data.AccessToken, map[string]any{
+		"title": "Design Schema", "priority": "high", "labels": []string{"backend", "db"},
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create task failed: %d %s", w.Code, w.Body.String())
+	}
+	var taskResp struct {
+		Data task.Task `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &taskResp)
+
+	w = doReq(http.MethodPatch, "/api/v1/workspaces/"+wsID+"/tasks/"+taskResp.Data.ID, auth2.Data.AccessToken, map[string]any{
+		"status": "in_progress", "position": 1, "assignee_id": user2ID, "version": 1,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("update task failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodPatch, "/api/v1/workspaces/"+wsID+"/tasks/"+taskResp.Data.ID, auth1.Data.AccessToken, map[string]any{
+		"status": "completed", "version": 1,
+	})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 version conflict, got %d", w.Code)
+	}
+
+	// 6. Google Docs / Sheets / Slides embedding links persisted in Supabase
+	samples := []string{
+		"https://docs.google.com/document/d/195j9eDD3ccgjQRttHhJPymLJUCOUjs-jmwTrekvdjFE/edit",
+		"https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit",
+		"https://docs.google.com/presentation/d/1EAYk18WDjIG-zp_0vLm3CsfQh_i8eXc67n2c269yKXI/edit",
+	}
+	for _, sample := range samples {
+		w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/google/files/link", auth1.Data.AccessToken, map[string]string{
+			"url_or_id": sample,
+		})
+		if w.Code != http.StatusCreated {
+			t.Fatalf("link google file failed: %d %s", w.Code, w.Body.String())
+		}
+	}
+	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/google/files", auth2.Data.AccessToken, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list google files failed: %d %s", w.Code, w.Body.String())
+	}
+	var linksResp struct {
+		Data []google.FileLink `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &linksResp)
+	if len(linksResp.Data) != 3 {
+		t.Fatalf("expected 3 google file links, got %d", len(linksResp.Data))
+	}
+	for _, l := range linksResp.Data {
+		if l.EmbedURL == "" || l.PreviewURL == "" || l.WebViewURL == "" {
+			t.Fatalf("expected embed_url, preview_url, web_view_url populated: %+v", l)
+		}
+	}
+}
