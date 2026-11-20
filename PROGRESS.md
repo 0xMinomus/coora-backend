@@ -31,6 +31,7 @@ Terakhir diperbarui: 2026-11-20 · Penanggung jawab: Art · Acuan produk/teknis:
 - [x] Modul Chat & Schedule (`internal/chat`, `internal/schedule`: CRUD pesan/jadwal/reminder) — **unit test + live Supabase PostgreSQL lulus**
 - [x] Modul Google Workspace OAuth & File Links (`internal/google`: HMAC state, AES-GCM encrypted tokens, `files.create` + `permissions.create`, link file existing dengan `embed_url` `/edit`, `preview_url` `/preview`, `web_view_url`) — **unit test mock + persistensi live Supabase PostgreSQL + status/URL OAuth terverifikasi**
 - [x] Scaffold Real-time WebSocket Hub & LiveKit Token (`internal/realtime`: unit test lulus, **TODO** integrasi & hosting non-Vercel)
+- [x] `Makefile` & Vercel Serverless entrypoint (`api/index.go`, `vercel.json`, `internal/server/app.go`) untuk deploy cepat REST API stateless ke Vercel
 - [x] Seluruh unit test 9 paket (`gofmt`, `go vet ./...`, `go test -count=1 ./...`, `go build ./...`) dan `RUN_LIVE_DB_TEST=1` lulus
 
 ---
