@@ -34,7 +34,14 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	tokenMgr := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 	authRepo := auth.NewGormRepository(gdb)
-	authSvc := auth.NewService(authRepo, tokenMgr)
+	authSvc := auth.NewServiceWithOptions(authRepo, tokenMgr, cfg.AllowPasswordAuth, auth.GoogleConfig{
+		ClientID:        cfg.GoogleClientID,
+		ClientSecret:    cfg.GoogleClientSecret,
+		RedirectURL:     cfg.GoogleRedirectURL,
+		StateSecret:     []byte(cfg.JWTSecret),
+		SuccessRedirect: cfg.GoogleLoginSuccessRedirect,
+		AllowedOrigins:  cfg.CORSAllowedOrigins,
+	})
 	authHandler := auth.NewHandler(authSvc)
 
 	wsRepo := workspace.NewGormRepository(gdb)

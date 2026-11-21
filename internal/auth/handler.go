@@ -3,6 +3,8 @@ package auth
 import (
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/0xMinomus/coora-backend/internal/httputil"
 	"github.com/gin-gonic/gin"
@@ -18,6 +20,12 @@ func NewHandler(svc *Service) *Handler {
 
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
 	g := rg.Group("/auth")
+	g.POST("/google", h.googleIDTokenLogin)
+	g.GET("/google/url", h.googleLoginURL)
+	g.GET("/google/start", h.googleLoginStart)
+	g.POST("/google/exchange", h.googleLoginExchange)
+	g.GET("/google/callback", h.GoogleLoginCallback)
+
 	g.POST("/register", h.register)
 	g.POST("/login", h.login)
 	g.POST("/refresh", h.refresh)
@@ -26,6 +34,96 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
 	protected := g.Group("", authMW)
 	protected.GET("/me", h.me)
 	protected.PATCH("/me", h.updateMe)
+}
+
+func (h *Handler) googleIDTokenLogin(c *gin.Context) {
+	var req struct {
+		IDToken string `json:"id_token"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.IDToken) == "" {
+		httputil.BadRequest(c, "validation_error", "id_token is required")
+		return
+	}
+	res, err := h.svc.LoginWithGoogleIDToken(c.Request.Context(), req.IDToken)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrGoogleUnconfigured):
+			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
+		case errors.Is(err, ErrInvalidGoogleToken):
+			httputil.Unauthorized(c, "invalid_google_token", err.Error())
+		default:
+			httputil.InternalError(c, "failed to authenticate with Google")
+		}
+		return
+	}
+	httputil.JSON(c, http.StatusOK, res)
+}
+
+func (h *Handler) googleLoginURL(c *gin.Context) {
+	authURL, err := h.svc.BuildGoogleLoginURL(c.Query("redirect_to"))
+	if err != nil {
+		if errors.Is(err, ErrGoogleUnconfigured) {
+			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
+			return
+		}
+		httputil.InternalError(c, "failed to build Google login URL")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{"auth_url": authURL})
+}
+
+func (h *Handler) googleLoginStart(c *gin.Context) {
+	authURL, err := h.svc.BuildGoogleLoginURL(c.Query("redirect_to"))
+	if err != nil {
+		if errors.Is(err, ErrGoogleUnconfigured) {
+			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
+			return
+		}
+		httputil.InternalError(c, "failed to start Google login")
+		return
+	}
+	c.Redirect(http.StatusFound, authURL)
+}
+
+func (h *Handler) GoogleLoginCallback(c *gin.Context) {
+	if e := c.Query("error"); e != "" {
+		httputil.BadRequest(c, "oauth_denied", "Google login declined: "+e)
+		return
+	}
+	plainCode, redirectTo, err := h.svc.HandleGoogleLoginCallback(c.Request.Context(), c.Query("code"), c.Query("state"))
+	if err != nil {
+		httputil.BadRequest(c, "google_login_failed", err.Error())
+		return
+	}
+	if redirectTo != "" {
+		sep := "?"
+		if strings.Contains(redirectTo, "?") {
+			sep = "&"
+		}
+		c.Redirect(http.StatusFound, redirectTo+sep+"code="+url.QueryEscape(plainCode))
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{"code": plainCode})
+}
+
+func (h *Handler) googleLoginExchange(c *gin.Context) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Code) == "" {
+		httputil.BadRequest(c, "validation_error", "code is required")
+		return
+	}
+	res, err := h.svc.ExchangeGoogleLoginCode(c.Request.Context(), req.Code)
+	if err != nil {
+		if errors.Is(err, ErrInvalidToken) {
+			httputil.Unauthorized(c, "invalid_code", "login code is invalid, expired, or already used")
+			return
+		}
+		httputil.InternalError(c, "failed to exchange Google login code")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, res)
 }
 
 func (h *Handler) register(c *gin.Context) {
@@ -41,6 +139,8 @@ func (h *Handler) register(c *gin.Context) {
 	res, err := h.svc.Register(c.Request.Context(), req.Email, req.Password, req.DisplayName)
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrAuthDisabled):
+			httputil.Forbidden(c, "auth_method_disabled", err.Error())
 		case errors.Is(err, ErrEmailTaken):
 			httputil.Conflict(c, "email_taken", "email is already registered")
 		case errors.Is(err, ErrValidation):
@@ -64,11 +164,14 @@ func (h *Handler) login(c *gin.Context) {
 	}
 	res, err := h.svc.Login(c.Request.Context(), req.Email, req.Password)
 	if err != nil {
-		if errors.Is(err, ErrInvalidCreds) {
+		switch {
+		case errors.Is(err, ErrAuthDisabled):
+			httputil.Forbidden(c, "auth_method_disabled", err.Error())
+		case errors.Is(err, ErrInvalidCreds):
 			httputil.Unauthorized(c, "invalid_credentials", "invalid email or password")
-			return
+		default:
+			httputil.InternalError(c, "failed to login")
 		}
-		httputil.InternalError(c, "failed to login")
 		return
 	}
 	httputil.JSON(c, http.StatusOK, res)

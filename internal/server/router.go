@@ -39,8 +39,14 @@ func NewRouter(d Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery(), httputil.RequestIDMiddleware(), httputil.CORSMiddleware(d.Config.CORSAllowedOrigins))
 
-	// Compatibility alias for Google Cloud OAuth redirect URI configured during poc-google-embed.
-	r.GET("/auth/google/callback", d.GoogleH.CallbackHandler())
+	// Shared Google OAuth callback URI: routes login states to AuthHandler and Drive-link states to GoogleHandler.
+	r.GET("/auth/google/callback", func(c *gin.Context) {
+		if auth.IsGoogleLoginState([]byte(d.Config.JWTSecret), c.Query("state")) {
+			d.AuthHandler.GoogleLoginCallback(c)
+			return
+		}
+		d.GoogleH.CallbackHandler()(c)
+	})
 
 	api := r.Group("/api/v1")
 	api.GET("/health", func(c *gin.Context) {

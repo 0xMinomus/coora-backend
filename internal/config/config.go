@@ -23,9 +23,10 @@ type Config struct {
 	DirectURL        string
 	DBSimpleProtocol bool
 
-	JWTSecret     string
-	JWTAccessTTL  time.Duration
-	JWTRefreshTTL time.Duration
+	JWTSecret         string
+	JWTAccessTTL      time.Duration
+	JWTRefreshTTL     time.Duration
+	AllowPasswordAuth bool
 
 	TokenEncryptionKey []byte
 
@@ -33,10 +34,11 @@ type Config struct {
 	LiveKitAPIKey    string
 	LiveKitAPISecret string
 
-	GoogleClientID           string
-	GoogleClientSecret       string
-	GoogleRedirectURL        string
-	GoogleOAuthSuccessTarget string
+	GoogleClientID             string
+	GoogleClientSecret         string
+	GoogleRedirectURL          string
+	GoogleOAuthSuccessTarget   string
+	GoogleLoginSuccessRedirect string
 
 	CronSecret string
 }
@@ -46,23 +48,25 @@ func Load() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		Port:                     envOr("PORT", "8080"),
-		GinMode:                  envOr("GIN_MODE", "debug"),
-		CORSAllowedOrigins:       splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
-		DatabaseURL:              strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		DirectURL:                strings.TrimSpace(os.Getenv("DIRECT_URL")),
-		DBSimpleProtocol:         envBool("DB_SIMPLE_PROTOCOL", true),
-		JWTSecret:                strings.TrimSpace(os.Getenv("JWT_SECRET")),
-		JWTAccessTTL:             time.Duration(envInt("JWT_ACCESS_TTL_MINUTES", 60)) * time.Minute,
-		JWTRefreshTTL:            time.Duration(envInt("JWT_REFRESH_TTL_HOURS", 168)) * time.Hour,
-		LiveKitURL:               strings.TrimSpace(os.Getenv("LIVEKIT_URL")),
-		LiveKitAPIKey:            strings.TrimSpace(os.Getenv("LIVEKIT_API_KEY")),
-		LiveKitAPISecret:         strings.TrimSpace(os.Getenv("LIVEKIT_API_SECRET")),
-		GoogleClientID:           strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
-		GoogleClientSecret:       strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
-		GoogleRedirectURL:        envOr("GOOGLE_REDIRECT_URL", "http://localhost:8080/api/v1/google/oauth/callback"),
-		GoogleOAuthSuccessTarget: envOr("GOOGLE_OAUTH_SUCCESS_REDIRECT", "http://localhost:3000/workspace"),
-		CronSecret:               strings.TrimSpace(os.Getenv("CRON_SECRET")),
+		Port:                       envOr("PORT", "8080"),
+		GinMode:                    envOr("GIN_MODE", "debug"),
+		CORSAllowedOrigins:         splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
+		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DirectURL:                  strings.TrimSpace(os.Getenv("DIRECT_URL")),
+		DBSimpleProtocol:           envBool("DB_SIMPLE_PROTOCOL", true),
+		JWTSecret:                  strings.TrimSpace(os.Getenv("JWT_SECRET")),
+		JWTAccessTTL:               time.Duration(envInt("JWT_ACCESS_TTL_MINUTES", 60)) * time.Minute,
+		JWTRefreshTTL:              time.Duration(envInt("JWT_REFRESH_TTL_HOURS", 168)) * time.Hour,
+		AllowPasswordAuth:          envBool("ALLOW_PASSWORD_AUTH", false),
+		LiveKitURL:                 strings.TrimSpace(os.Getenv("LIVEKIT_URL")),
+		LiveKitAPIKey:              strings.TrimSpace(os.Getenv("LIVEKIT_API_KEY")),
+		LiveKitAPISecret:           strings.TrimSpace(os.Getenv("LIVEKIT_API_SECRET")),
+		GoogleClientID:             strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
+		GoogleClientSecret:         strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
+		GoogleRedirectURL:          envOr("GOOGLE_REDIRECT_URL", "http://localhost:8080/auth/google/callback"),
+		GoogleOAuthSuccessTarget:   envOr("GOOGLE_OAUTH_SUCCESS_REDIRECT", "http://localhost:3000/workspace"),
+		GoogleLoginSuccessRedirect: envOr("GOOGLE_LOGIN_SUCCESS_REDIRECT", "http://localhost:3000/auth/callback"),
+		CronSecret:                 strings.TrimSpace(os.Getenv("CRON_SECRET")),
 	}
 
 	if cfg.JWTSecret == "" {

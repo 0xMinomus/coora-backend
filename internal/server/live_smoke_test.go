@@ -94,38 +94,76 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		t.Fatalf("health check failed: %d %s", w.Code, w.Body.String())
 	}
 
-	// 2. Register user 1 & user 2
-	w = doReq(http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email": email1, "password": "Password123!", "display_name": "Smoke Owner",
-	})
-	if w.Code != http.StatusCreated {
-		t.Fatalf("register user1 failed: %d %s", w.Code, w.Body.String())
+	// 2. Password auth disabled (Google-only) + Google user upsert & single-use login code exchange
+	if !cfg.AllowPasswordAuth {
+		w = doReq(http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+			"email": email1, "password": "Password123!", "display_name": "Should Block",
+		})
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for /auth/register when ALLOW_PASSWORD_AUTH=false, got %d %s", w.Code, w.Body.String())
+		}
+		w = doReq(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+			"email": email1, "password": "Password123!",
+		})
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for /auth/login when ALLOW_PASSWORD_AUTH=false, got %d %s", w.Code, w.Body.String())
+		}
+	}
+
+	if cfg.GoogleClientID != "" {
+		w = doReq(http.MethodGet, "/api/v1/auth/google/url", "", nil)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "accounts.google.com") {
+			t.Fatalf("google login url unexpected: %d %s", w.Code, w.Body.String())
+		}
+	}
+
+	authRepo := auth.NewGormRepository(gdb)
+	u1, err := authRepo.UpsertGoogleUser(ctx, "google-smoke-1-"+tag, email1, "Smoke Owner", "")
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser u1 failed: %v", err)
+	}
+	user1ID = u1.ID
+	u2, err := authRepo.UpsertGoogleUser(ctx, "google-smoke-2-"+tag, email2, "Smoke Member", "")
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser u2 failed: %v", err)
+	}
+	user2ID = u2.ID
+
+	code1 := "smoke-login-code-1-" + tag
+	code2 := "smoke-login-code-2-" + tag
+	exp := time.Now().UTC().Add(5 * time.Minute)
+	if err := authRepo.SaveGoogleLoginCode(ctx, u1.ID, auth.HashToken(code1), exp); err != nil {
+		t.Fatalf("SaveGoogleLoginCode 1 failed: %v", err)
+	}
+	if err := authRepo.SaveGoogleLoginCode(ctx, u2.ID, auth.HashToken(code2), exp); err != nil {
+		t.Fatalf("SaveGoogleLoginCode 2 failed: %v", err)
+	}
+
+	w = doReq(http.MethodPost, "/api/v1/auth/google/exchange", "", map[string]string{"code": code1})
+	if w.Code != http.StatusOK {
+		t.Fatalf("google login exchange user1 failed: %d %s", w.Code, w.Body.String())
 	}
 	var auth1 struct {
 		Data auth.AuthResult `json:"data"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &auth1)
-	user1ID = auth1.Data.User.ID
 
-	w = doReq(http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email": email2, "password": "Password123!", "display_name": "Smoke Member",
-	})
-	if w.Code != http.StatusCreated {
-		t.Fatalf("register user2 failed: %d %s", w.Code, w.Body.String())
+	// Login code must be single-use
+	w = doReq(http.MethodPost, "/api/v1/auth/google/exchange", "", map[string]string{"code": code1})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 reusing login code, got %d %s", w.Code, w.Body.String())
+	}
+
+	w = doReq(http.MethodPost, "/api/v1/auth/google/exchange", "", map[string]string{"code": code2})
+	if w.Code != http.StatusOK {
+		t.Fatalf("google login exchange user2 failed: %d %s", w.Code, w.Body.String())
 	}
 	var auth2 struct {
 		Data auth.AuthResult `json:"data"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &auth2)
-	user2ID = auth2.Data.User.ID
 
-	// 3. Login + /me + Refresh rotation
-	w = doReq(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
-		"email": email1, "password": "Password123!",
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("login failed: %d %s", w.Code, w.Body.String())
-	}
+	// 3. /me + Refresh rotation
 	w = doReq(http.MethodGet, "/api/v1/auth/me", auth1.Data.AccessToken, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("/me failed: %d %s", w.Code, w.Body.String())
