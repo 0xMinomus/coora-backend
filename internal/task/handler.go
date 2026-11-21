@@ -47,10 +47,23 @@ func (h *Handler) listTasks(c *gin.Context) {
 		httputil.BadRequest(c, "validation_error", ErrInvalidStatus.Error())
 		return
 	}
+	assigneeFilter := strings.TrimSpace(c.Query("assignee_id"))
+	if assigneeFilter == "me" {
+		assigneeFilter = auth.UserID(c)
+	}
 	tasks, err := h.repo.List(c.Request.Context(), c.Param("workspaceId"), statusFilter)
 	if err != nil {
 		httputil.InternalError(c, "failed to list tasks")
 		return
+	}
+	if assigneeFilter != "" {
+		filtered := make([]Task, 0, len(tasks))
+		for _, t := range tasks {
+			if t.AssigneeID != nil && *t.AssigneeID == assigneeFilter {
+				filtered = append(filtered, t)
+			}
+		}
+		tasks = filtered
 	}
 	httputil.JSON(c, http.StatusOK, tasks)
 }

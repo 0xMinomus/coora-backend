@@ -10,6 +10,7 @@ import (
 	"github.com/0xMinomus/coora-backend/internal/config"
 	"github.com/0xMinomus/coora-backend/internal/db"
 	"github.com/0xMinomus/coora-backend/internal/google"
+	"github.com/0xMinomus/coora-backend/internal/home"
 	"github.com/0xMinomus/coora-backend/internal/notification"
 	"github.com/0xMinomus/coora-backend/internal/realtime"
 	"github.com/0xMinomus/coora-backend/internal/schedule"
@@ -68,6 +69,9 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 	schedRepo := schedule.NewGormRepository(gdb)
 	schedHandler := schedule.NewHandler(schedRepo, hub)
 
+	homeRepo := home.NewGormRepository(gdb)
+	homeHandler := home.NewHandler(homeRepo)
+
 	googleRepo := google.NewGormRepository(gdb)
 	googleSvc := google.NewService(google.ServiceConfig{
 		ClientID:     cfg.GoogleClientID,
@@ -91,6 +95,7 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 		GoogleH:       googleHandler,
 		NotificationH: notifHandler,
 		CheckinH:      checkinHandler,
+		HomeH:         homeHandler,
 		DBHealthCheck: func() error {
 			pCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()

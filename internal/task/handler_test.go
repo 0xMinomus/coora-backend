@@ -197,4 +197,22 @@ func TestKanbanTaskCRUDAndOptimisticLock(t *testing.T) {
 	if len(spy.events) != 3 || spy.events[0] != "task.created" || spy.events[1] != "task.updated" || spy.events[2] != "task.deleted" {
 		t.Fatalf("unexpected broadcast events: %v", spy.events)
 	}
+
+	// Verify optional ?assignee_id=me / <uuid> filter
+	otherID := uuid.NewString()
+	_, _ = repo.Create(context.Background(), CreateInput{WorkspaceID: wsID, Title: "Mine", Status: StatusNotStarted, Priority: "medium", AssigneeID: &userID, CreatedBy: userID})
+	_, _ = repo.Create(context.Background(), CreateInput{WorkspaceID: wsID, Title: "Other", Status: StatusNotStarted, Priority: "medium", AssigneeID: &otherID, CreatedBy: userID})
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID+"/tasks?assignee_id=me", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 list assignee_id=me, got %d: %s", w.Code, w.Body.String())
+	}
+	var listResp struct {
+		Data []Task `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &listResp)
+	if len(listResp.Data) != 1 || listResp.Data[0].Title != "Mine" {
+		t.Fatalf("expected only task assigned to me, got %+v", listResp.Data)
+	}
 }

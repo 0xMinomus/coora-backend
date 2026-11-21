@@ -70,6 +70,21 @@ Dua alur Google Sign-In tersedia:
 
 ---
 
+## 3A. Beranda Lintas Workspace (`F-02` & `F-03`)
+
+| Method | Path | Auth | Body / Query | Response `data` |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/home` | Bearer | `?include_completed=true` *(opsional)* | `{onboarding, workspaces, my_tasks, upcoming_schedules, active_voice_sessions, needs_attention, unread_notifications}` |
+
+Keterangan field `GET /api/v1/home`:
+- `onboarding`: `{has_workspace, has_invited_member, google_connected, has_task}` (untuk checklist 4 langkah `F-02`).
+- `workspaces`: daftar workspace milik user berisi `progress_percent` (0–100), rincian status task, `open_blockers`, dan `active_voice_count`.
+- `my_tasks`: tugas lintas workspace yang di-assign ke user (terurut `overdue` → `due_soon` → `upcoming` → `none`).
+- `active_voice_sessions`: room voice aktif di workspace user untuk banner "Gabung".
+- `needs_attention`: gabungan blocker terbuka (`open`/`acknowledged`) dan tugas overdue.
+
+---
+
 ## 4. Workspace, Anggota & Undangan
 
 Semua endpoint `/workspaces/:workspaceId/...` otomatis memvalidasi bahwa user adalah anggota workspace (`403` jika bukan). Endpoint bertanda **(Owner)** hanya boleh diakses role `owner`.
@@ -98,7 +113,7 @@ Priority valid: `low`, `medium`, `high`.
 
 | Method | Path | Body / Query | Keterangan |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/workspaces/:workspaceId/tasks` | `?status=not_started\|in_progress\|completed` (opsional) | Diurutkan `status, position, created_at` |
+| `GET` | `/api/v1/workspaces/:workspaceId/tasks` | `?status=not_started\|in_progress\|completed&assignee_id=<uuid\|me>` (opsional) | Diurutkan `status, position, created_at` |
 | `GET` | `/api/v1/workspaces/:workspaceId/tasks/:taskId` | — | Detail satu task |
 | `POST` | `/api/v1/workspaces/:workspaceId/tasks` | `{"title","description","status","priority","position","labels":[],"assignee_id","due_at"}` | Broadcast WS `task.created` |
 | `PATCH` | `/api/v1/workspaces/:workspaceId/tasks/:taskId` | Field opsional + `"clear_assignee": true`, `"clear_due_at": true`, `"version": <int>` | Jika `version` dikirim & tidak cocok → `409 version_conflict`. Broadcast WS `task.updated` |

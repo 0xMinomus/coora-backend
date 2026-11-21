@@ -9,6 +9,7 @@ import (
 	"github.com/0xMinomus/coora-backend/internal/checkin"
 	"github.com/0xMinomus/coora-backend/internal/config"
 	"github.com/0xMinomus/coora-backend/internal/google"
+	"github.com/0xMinomus/coora-backend/internal/home"
 	"github.com/0xMinomus/coora-backend/internal/httputil"
 	"github.com/0xMinomus/coora-backend/internal/notification"
 	"github.com/0xMinomus/coora-backend/internal/realtime"
@@ -31,6 +32,7 @@ type Deps struct {
 	GoogleH       *google.Handler
 	NotificationH *notification.Handler
 	CheckinH      *checkin.Handler
+	HomeH         *home.Handler
 	DBHealthCheck func() error
 }
 
@@ -77,6 +79,9 @@ func NewRouter(d Deps) *gin.Engine {
 	d.WorkspaceH.RegisterRootRoutes(protected)
 	if d.NotificationH != nil {
 		d.NotificationH.RegisterUserRoutes(protected)
+	}
+	if d.HomeH != nil {
+		d.HomeH.RegisterRoutes(protected)
 	}
 
 	wsGroup := protected.Group("/workspaces/:workspaceId", workspace.RequireMember(d.WorkspaceRepo))

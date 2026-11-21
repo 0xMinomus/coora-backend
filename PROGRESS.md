@@ -31,17 +31,19 @@ Terakhir diperbarui: 2026-11-21 · Penanggung jawab: Art · Acuan produk/teknis:
 - [x] Modul Chat & Schedule (`internal/chat`, `internal/schedule`: CRUD pesan/jadwal/reminder) — **unit test + live Supabase PostgreSQL lulus**
 - [x] Modul Google Workspace OAuth & File Links (`internal/google`: HMAC state, AES-GCM encrypted tokens, `files.create` + `permissions.create`, link file existing dengan `embed_url` `/edit`, `preview_url` `/preview`, `web_view_url`) — **unit test mock + persistensi live Supabase PostgreSQL + status/URL OAuth terverifikasi**
 - [x] Modul Real-time WebSocket Hub & LiveKit Voice (`internal/realtime`: real TCP WebSocket upgrade + `ws.connected` + `presence.updated` + multi-user `voice/token` & `voice/leave`, `Dockerfile` + `AUTO_MIGRATE=true`) — **unit & E2E TCP WebSocket test lulus**
+- [x] Modul Beranda Lintas Workspace (`internal/home`: `GET /api/v1/home` untuk `F-02`/`F-03`, filter `?assignee_id=` di `/tasks`) & kontrak mesin [api/openapi.yaml](api/openapi.yaml) — **unit test + live Supabase PostgreSQL lulus**
 - [x] `Makefile` & Vercel Serverless entrypoint (`api/index.go`, `vercel.json`, `internal/server/app.go`) untuk deploy cepat REST API stateless ke Vercel
-- [x] Seluruh unit test 9 paket (`gofmt`, `go vet ./...`, `go test -count=1 ./...`, `go build ./...`) dan `RUN_LIVE_DB_TEST=1` lulus
+- [x] Seluruh unit test (`gofmt`, `go vet ./...`, `go test -count=1 ./...`, `go build ./...`) dan `RUN_LIVE_DB_TEST=1` lulus
 
 ---
 
 ## TODO / Keputusan Terbuka & Belum Teruji Live (Pending / Known Gaps)
-- **Terselesaikan (21 Nov 2026)**: Login Google-only (`F-01`) sudah diimplementasikan dan `ALLOW_PASSWORD_AUTH=false` aktif secara default.
-- **Konflik/Keputusan tersisa dari Frontend UI Design (`ba50c49`)**:
-  - **Endpoint Agregasi Beranda (`F-03 Beranda`)**: Frontend meminta endpoint lintas workspace untuk *Tugasmu*, *Jadwal terdekat* (plus voice aktif), *Butuh perhatian*, dan progres % per workspace.
-- **Hosting Stateful + Kredensial LiveKit Nyata**: Pilih host stateful (`Dockerfile` sudah siap) dan isi `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` (mis. LiveKit Cloud) agar voice room aktif di produksi.
+- **Terselesaikan (21 Nov 2026)**: Login Google-only (`F-01`), endpoint Beranda lintas workspace `GET /api/v1/home` (`F-02`/`F-03`), filter `?assignee_id=` pada `/tasks`, dan kontrak `api/openapi.yaml` (sesuai `TRD.md`) sudah selesai.
+- **Konfirmasi Tim — Keamanan / Enkripsi E2EE vs Data Non-Storage**:
+  - **Sudah diterapkan di kode**: Zero permanent audio storage (`voice_participants` hanya menyimpan daftar peserta aktif sementara), file Google Docs/Sheets/Slides tetap di Drive pengguna (`google_file_links` hanya menyimpan URL/ID), transport TLS/WSS + WebRTC DTLS-SRTP (LiveKit), dan token OAuth di DB dienkripsi AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) sementara refresh/invite/login token disimpan sebagai SHA-256 hash.
+  - **Perlu konfirmasi tim (Art/Andika/Abilian)**: jika yang dimaksud *"end-to-end encryption"* adalah enkripsi klien-ke-klien (*client-side E2EE* di mana server pun tidak dapat membaca isi chat/task), fitur server-side seperti pengingat deadline, filter tugas, dan AI ringkasan Final Day perlu disesuaikan atau dibatasi scope field E2EE-nya.
+- **Hosting Stateful + Kredensial LiveKit Nyata**: Deploy [Dockerfile](Dockerfile) ke Render sesuai panduan handoff dan isi `LIVEKIT_API_SECRET` serta redirect URL produksi.
 - **Google OAuth Live Browser Test**: Uji klik login Google → `/auth/google/callback` → `POST /api/v1/auth/google/exchange` serta `POST /workspaces/:id/google/files` ke Google API nyata lewat browser.
-- **Kebersihan skema lama**: Putuskan apakah `schedule_availabilities` (sisa sebelum PR #11 menolak voting jadwal) dihapus pada migrasi berikutnya.
-- **Paket Final (`Final 1`–`Final 3`)**: AI ringkasan rapat, template proyek kuliah, ekspor PDF/CSV sengaja ditahan untuk Final Day.
+- **Kebersihan skema lama**: Putuskan apakah `schedule_availabilities` dihapus pada migrasi berikutnya.
+- **Paket Final (`Final 1`–`Final 3`)**: AI ringkasan rapat, template proyek kuliah, ekspor PDF/CSV sengaja ditahan sampai diminta khusus / Final Day.
 - E2E dengan Flutter Web (`coora-frontend`).

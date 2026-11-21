@@ -375,7 +375,15 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		t.Fatalf("read-all notifications failed: %d %s", w.Code, w.Body.String())
 	}
 
-	// 11. Realtime endpoints (voice active & online users) against Supabase PostgreSQL
+	// 11. Realtime endpoints (voice active & online users) + F-03 Beranda Home summary & ?assignee_id=me
+	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/tasks?assignee_id=me", auth2.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Submit Semifinal Draft") {
+		t.Fatalf("tasks?assignee_id=me failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodGet, "/api/v1/home", auth2.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Submit Semifinal Draft") || !strings.Contains(w.Body.String(), "Smoke Space "+tag) {
+		t.Fatalf("home summary failed: %d %s", w.Code, w.Body.String())
+	}
 	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/voice/active", auth1.Data.AccessToken, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("voice/active failed: %d %s", w.Code, w.Body.String())
