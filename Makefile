@@ -1,4 +1,4 @@
-.PHONY: help run run-migrate migrate build test test-live vet fmt check vercel-dev vercel-deploy clean
+.PHONY: help run run-migrate migrate build test test-live vet fmt check docker-build vercel-dev vercel-deploy clean
 
 BIN_DIR := bin
 
@@ -42,6 +42,9 @@ vercel-dev: ## Run Vercel serverless function locally (requires Vercel CLI)
 
 vercel-deploy: ## Deploy stateless REST API to Vercel production (requires Vercel CLI)
 	vercel --prod
+
+docker-build: ## Build production container image (supports REST + WebSocket + LiveKit)
+	docker build -t coora-backend:latest .
 
 clean: ## Remove compiled binaries
 	rm -rf $(BIN_DIR)

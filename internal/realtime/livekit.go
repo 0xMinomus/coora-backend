@@ -8,6 +8,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrLiveKitNotConfigured = errors.New("livekit is not configured")
@@ -97,9 +98,25 @@ type VoiceSession struct {
 
 func (VoiceSession) TableName() string { return "voice_sessions" }
 
+type VoiceParticipant struct {
+	WorkspaceID string    `json:"workspace_id"`
+	UserID      string    `json:"user_id"`
+	DisplayName string    `json:"display_name,omitempty"`
+	JoinedAt    time.Time `json:"joined_at"`
+}
+
+type voiceParticipantRow struct {
+	WorkspaceID string    `gorm:"column:workspace_id;primaryKey"`
+	UserID      string    `gorm:"column:user_id;primaryKey"`
+	JoinedAt    time.Time `gorm:"column:joined_at"`
+}
+
+func (voiceParticipantRow) TableName() string { return "voice_participants" }
+
 type VoiceRepository interface {
-	EnsureActiveSession(ctx context.Context, workspaceID, roomName, startedBy string) (VoiceSession, error)
-	GetActiveSession(ctx context.Context, workspaceID string) (*VoiceSession, error)
+	JoinSession(ctx context.Context, workspaceID, roomName, userID string) (VoiceSession, []VoiceParticipant, error)
+	LeaveSession(ctx context.Context, workspaceID, userID string) (ended bool, participants []VoiceParticipant, err error)
+	GetActiveSession(ctx context.Context, workspaceID string) (*VoiceSession, []VoiceParticipant, error)
 	EndActiveSessions(ctx context.Context, workspaceID string) error
 }
 
@@ -111,42 +128,85 @@ func NewGormVoiceRepository(db *gorm.DB) *GormVoiceRepository {
 	return &GormVoiceRepository{db: db}
 }
 
-func (r *GormVoiceRepository) EnsureActiveSession(ctx context.Context, workspaceID, roomName, startedBy string) (VoiceSession, error) {
-	existing, err := r.GetActiveSession(ctx, workspaceID)
+func (r *GormVoiceRepository) JoinSession(ctx context.Context, workspaceID, roomName, userID string) (VoiceSession, []VoiceParticipant, error) {
+	sess, _, err := r.GetActiveSession(ctx, workspaceID)
 	if err != nil {
-		return VoiceSession{}, err
+		return VoiceSession{}, nil, err
 	}
-	if existing != nil {
-		return *existing, nil
+	if sess == nil {
+		created := VoiceSession{
+			WorkspaceID: workspaceID,
+			RoomName:    roomName,
+			Status:      "active",
+			StartedBy:   userID,
+		}
+		if err := r.db.WithContext(ctx).Create(&created).Error; err != nil {
+			return VoiceSession{}, nil, err
+		}
+		sess = &created
 	}
-	vs := VoiceSession{
+
+	p := voiceParticipantRow{
 		WorkspaceID: workspaceID,
-		RoomName:    roomName,
-		Status:      "active",
-		StartedBy:   startedBy,
+		UserID:      userID,
 	}
-	if err := r.db.WithContext(ctx).Create(&vs).Error; err != nil {
-		return VoiceSession{}, err
+	if err := r.db.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "user_id"}},
+			DoUpdates: clause.Assignments(map[string]any{"joined_at": gorm.Expr("NOW()")}),
+		}).
+		Create(&p).Error; err != nil {
+		return VoiceSession{}, nil, err
 	}
-	return vs, nil
+
+	participants, err := r.listParticipants(ctx, workspaceID)
+	return *sess, participants, err
 }
 
-func (r *GormVoiceRepository) GetActiveSession(ctx context.Context, workspaceID string) (*VoiceSession, error) {
+func (r *GormVoiceRepository) LeaveSession(ctx context.Context, workspaceID, userID string) (bool, []VoiceParticipant, error) {
+	if err := r.db.WithContext(ctx).
+		Where("workspace_id = ? AND user_id = ?", workspaceID, userID).
+		Delete(&voiceParticipantRow{}).Error; err != nil {
+		return false, nil, err
+	}
+	participants, err := r.listParticipants(ctx, workspaceID)
+	if err != nil {
+		return false, nil, err
+	}
+	if len(participants) == 0 {
+		if err := r.EndActiveSessions(ctx, workspaceID); err != nil {
+			return false, nil, err
+		}
+		return true, participants, nil
+	}
+	return false, participants, nil
+}
+
+func (r *GormVoiceRepository) GetActiveSession(ctx context.Context, workspaceID string) (*VoiceSession, []VoiceParticipant, error) {
 	var vs VoiceSession
 	err := r.db.WithContext(ctx).
 		Where("workspace_id = ? AND status = 'active'", workspaceID).
 		Order("started_at DESC").
 		First(&vs).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+		return nil, []VoiceParticipant{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &vs, nil
+	participants, err := r.listParticipants(ctx, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &vs, participants, nil
 }
 
 func (r *GormVoiceRepository) EndActiveSessions(ctx context.Context, workspaceID string) error {
+	if err := r.db.WithContext(ctx).
+		Where("workspace_id = ?", workspaceID).
+		Delete(&voiceParticipantRow{}).Error; err != nil {
+		return err
+	}
 	return r.db.WithContext(ctx).
 		Model(&VoiceSession{}).
 		Where("workspace_id = ? AND status = 'active'", workspaceID).
@@ -154,4 +214,16 @@ func (r *GormVoiceRepository) EndActiveSessions(ctx context.Context, workspaceID
 			"status":   "ended",
 			"ended_at": gorm.Expr("NOW()"),
 		}).Error
+}
+
+func (r *GormVoiceRepository) listParticipants(ctx context.Context, workspaceID string) ([]VoiceParticipant, error) {
+	out := []VoiceParticipant{}
+	err := r.db.WithContext(ctx).
+		Table("voice_participants AS vp").
+		Select("vp.workspace_id, vp.user_id, u.display_name, vp.joined_at").
+		Joins("JOIN users u ON u.id = vp.user_id").
+		Where("vp.workspace_id = ?", workspaceID).
+		Order("vp.joined_at ASC").
+		Scan(&out).Error
+	return out, err
 }
