@@ -146,9 +146,9 @@ Priority valid: `low`, `medium`, `high`.
 
 ---
 
-## 8. Real-time: WebSocket & LiveKit Voice *(TODO / Non-Vercel Deployment)*
+## 8. Real-time: WebSocket & LiveKit Voice *(Ready for Stateful Host — Non-Vercel)*
 
-> **Catatan Infrastruktur**: Endpoint WebSocket & LiveKit di bawah sudah di-scaffold pada Go server, namun ditandai **TODO / bukan prioritas tahap awal** karena memerlukan hosting stateful (bukan serverless Vercel). Fitur REST inti (Auth, Workspace, Kanban, Chat history, Schedule, Google Docs link/embed) tetap berjalan penuh secara stateless.
+> **Catatan Infrastruktur**: Endpoint WebSocket & LiveKit sudah lengkap di server Go (`cmd/api` + `Dockerfile`). Untuk menjalankannya di produksi, deploy ke host stateful (Railway/Render/Fly.io/Cloud Run/VPS) dengan `LIVEKIT_*` terisi; deployment serverless Vercel hanya menjalankan endpoint REST stateless.
 
 ### A. WebSocket Workspace Events
 - **URL**: `ws(s)://<host>/api/v1/workspaces/:workspaceId/ws?token=<access_token>` (atau header `Authorization: Bearer <access_token>`).
@@ -163,15 +163,17 @@ Priority valid: `low`, `medium`, `high`.
   "timestamp": "2026-11-20T06:00:00Z"
 }
 ```
-- **Jenis Event**: `task.created`, `task.updated`, `task.deleted`, `chat.message_created`, `chat.message_updated`, `chat.message_deleted`, `schedule.created`, `schedule.updated`, `schedule.deleted`, `schedule.availability_created`, `voice.session_active`, `voice.session_ended`, `google.file_linked`, `google.file_unlinked`.
+- **Event Awal & Presence**: Saat terhubung, client langsung menerima `ws.connected` berisi `online_user_ids`; setiap user masuk/keluar memancarkan `presence.updated`. Endpoint REST `GET /api/v1/workspaces/:workspaceId/ws/online` juga tersedia.
+- **Jenis Event**: `ws.connected`, `presence.updated`, `task.created`, `task.updated`, `task.deleted`, `task.checkin_created`, `task.checkin_updated`, `chat.message_created`, `chat.message_updated`, `chat.message_deleted`, `schedule.created`, `schedule.updated`, `schedule.deleted`, `schedule.availability_created`, `voice.participant_joined`, `voice.participant_left`, `voice.session_ended`, `google.file_linked`, `google.file_unlinked`.
 - **Keepalive / Reconnect**: Client dapat mengirim string `"ping"` dan menerima `{"type":"pong","timestamp":...}`. Saat reconnect, frontend wajib fetch ulang REST state terkini (`tasks`, `messages`, `schedules`).
 
 ### B. LiveKit Voice Rooms
 | Method | Path | Keterangan |
 | --- | --- | --- |
-| `GET` | `/api/v1/workspaces/:workspaceId/voice/active` | Cek apakah LiveKit terkonfigurasi & sesi voice aktif |
-| `POST` | `/api/v1/workspaces/:workspaceId/voice/token` | Mengembalikan `{livekit_url, room_name, token, expires_at, session}` untuk dipakai SDK LiveKit Flutter |
-| `POST` | `/api/v1/workspaces/:workspaceId/voice/end` | Menutup metadata sesi voice aktif di workspace |
+| `GET` | `/api/v1/workspaces/:workspaceId/voice/active` | Cek apakah LiveKit terkonfigurasi, sesi voice aktif, dan daftar `participants` saat ini |
+| `POST` | `/api/v1/workspaces/:workspaceId/voice/token` | Mencatat peserta bergabung, memancarkan WS `voice.participant_joined`, dan mengembalikan `{livekit_url, room_name, token, expires_at, session, participants}` |
+| `POST` | `/api/v1/workspaces/:workspaceId/voice/leave` | Menghapus peserta pemanggil; hanya mengakhiri sesi jika peserta terakhir keluar (`voice.participant_left` / `voice.session_ended`) |
+| `POST` | `/api/v1/workspaces/:workspaceId/voice/end` | Menutup paksa sesi voice & mengosongkan peserta di workspace |
 
 ---
 

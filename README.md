@@ -45,7 +45,14 @@ make check      # gofmt check, go vet, unit tests, go build
 make test-live  # jalankan smoke test end-to-end ke Supabase (.env)
 ```
 
-## Deploy ke Vercel (REST API Stateless)
+## Deploy ke Server Stateful (`Dockerfile` — REST + WebSocket + LiveKit)
+
+Untuk menjalankan seluruh fitur termasuk **WebSocket** dan **LiveKit Voice** dalam satu server:
+
+1. Deploy langsung dengan [Dockerfile](Dockerfile) (kompatibel dengan Railway, Render, Fly.io, Cloud Run, atau VPS).
+2. Set `AUTO_MIGRATE=true` (atau jalankan `make migrate` sebelum start), `DATABASE_URL` / `DIRECT_URL`, `JWT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `CORS_ALLOWED_ORIGINS`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, serta kredensial Google OAuth.
+
+## Deploy ke Vercel (REST API Stateless saja)
 
 Repo menyediakan entrypoint Go Serverless di [api/index.go](api/index.go) dan [vercel.json](vercel.json) agar endpoint REST (`/api/v1/*` dan `/auth/google/callback`) dapat langsung di-deploy ke Vercel:
 

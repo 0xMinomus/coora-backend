@@ -43,8 +43,10 @@ func (h *Handler) RegisterWSRoute(rg *gin.RouterGroup) {
 }
 
 func (h *Handler) RegisterVoiceRoutes(wsGroup *gin.RouterGroup) {
+	wsGroup.GET("/ws/online", h.getOnlineUsers)
 	wsGroup.GET("/voice/active", h.getActiveVoice)
 	wsGroup.POST("/voice/token", h.issueVoiceToken)
+	wsGroup.POST("/voice/leave", h.leaveVoiceSession)
 	wsGroup.POST("/voice/end", h.endVoiceSession)
 }
 
@@ -84,16 +86,26 @@ func (h *Handler) handleWS(c *gin.Context) {
 	wsServer.ServeHTTP(c.Writer, c.Request)
 }
 
+func (h *Handler) getOnlineUsers(c *gin.Context) {
+	workspaceID := c.Param("workspaceId")
+	online := h.hub.OnlineUserIDs(workspaceID)
+	httputil.JSON(c, http.StatusOK, gin.H{
+		"online_user_ids": online,
+		"count":           len(online),
+	})
+}
+
 func (h *Handler) getActiveVoice(c *gin.Context) {
 	workspaceID := c.Param("workspaceId")
-	session, err := h.voice.GetActiveSession(c.Request.Context(), workspaceID)
+	session, participants, err := h.voice.GetActiveSession(c.Request.Context(), workspaceID)
 	if err != nil {
 		httputil.InternalError(c, "failed to fetch voice session")
 		return
 	}
 	httputil.JSON(c, http.StatusOK, gin.H{
-		"configured": h.livekit.Configured(),
-		"session":    session,
+		"configured":   h.livekit.Configured(),
+		"session":      session,
+		"participants": participants,
 	})
 }
 
@@ -116,19 +128,45 @@ func (h *Handler) issueVoiceToken(c *gin.Context) {
 		return
 	}
 
-	session, err := h.voice.EnsureActiveSession(c.Request.Context(), workspaceID, roomName, userID)
+	session, participants, err := h.voice.JoinSession(c.Request.Context(), workspaceID, roomName, userID)
 	if err != nil {
 		httputil.InternalError(c, "failed to record voice session")
 		return
 	}
 
-	h.hub.Broadcast(workspaceID, "voice.session_active", userID, session)
+	h.hub.Broadcast(workspaceID, "voice.participant_joined", userID, gin.H{
+		"session":      session,
+		"participants": participants,
+	})
 	httputil.JSON(c, http.StatusOK, gin.H{
-		"livekit_url": h.livekit.URL(),
-		"room_name":   roomName,
-		"token":       token,
-		"expires_at":  exp,
-		"session":     session,
+		"livekit_url":  h.livekit.URL(),
+		"room_name":    roomName,
+		"token":        token,
+		"expires_at":   exp,
+		"session":      session,
+		"participants": participants,
+	})
+}
+
+func (h *Handler) leaveVoiceSession(c *gin.Context) {
+	workspaceID := c.Param("workspaceId")
+	userID := auth.UserID(c)
+	ended, participants, err := h.voice.LeaveSession(c.Request.Context(), workspaceID, userID)
+	if err != nil {
+		httputil.InternalError(c, "failed to leave voice session")
+		return
+	}
+	h.hub.Broadcast(workspaceID, "voice.participant_left", userID, gin.H{
+		"ended":        ended,
+		"participants": participants,
+	})
+	if ended {
+		h.hub.Broadcast(workspaceID, "voice.session_ended", userID, gin.H{"workspace_id": workspaceID})
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{
+		"left":         true,
+		"ended":        ended,
+		"participants": participants,
 	})
 }
 

@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"encoding/json"
+	"sort"
 	"sync"
 	"time"
 
@@ -54,23 +55,61 @@ func (h *Hub) Register(workspaceID, userID string, conn *websocket.Conn) *client
 	if h.workspaces[workspaceID] == nil {
 		h.workspaces[workspaceID] = make(map[*client]struct{})
 	}
+	wasOnline := h.hasUserLocked(workspaceID, userID)
 	h.workspaces[workspaceID][c] = struct{}{}
+	online := h.onlineUsersLocked(workspaceID)
 	h.mu.Unlock()
+
+	if conn != nil {
+		welcome, err := json.Marshal(Event{
+			EventID:     uuid.NewString(),
+			Type:        "ws.connected",
+			WorkspaceID: workspaceID,
+			ActorID:     userID,
+			Payload:     map[string]any{"online_user_ids": online},
+			Timestamp:   time.Now().UTC(),
+		})
+		if err == nil {
+			select {
+			case c.send <- welcome:
+			default:
+			}
+		}
+	}
+
+	if !wasOnline {
+		h.Broadcast(workspaceID, "presence.updated", userID, map[string]any{
+			"online_user_ids": online,
+		})
+	}
 	return c
 }
 
 func (h *Hub) Unregister(c *client) {
 	h.mu.Lock()
+	removed := false
+	var online []string
+	var stillOnline bool
 	if peers, ok := h.workspaces[c.workspaceID]; ok {
 		if _, exists := peers[c]; exists {
 			delete(peers, c)
 			close(c.send)
+			removed = true
 			if len(peers) == 0 {
 				delete(h.workspaces, c.workspaceID)
+			} else {
+				stillOnline = h.hasUserLocked(c.workspaceID, c.userID)
+				online = h.onlineUsersLocked(c.workspaceID)
 			}
 		}
 	}
 	h.mu.Unlock()
+
+	if removed && !stillOnline && len(online) > 0 {
+		h.Broadcast(c.workspaceID, "presence.updated", c.userID, map[string]any{
+			"online_user_ids": online,
+		})
+	}
 }
 
 func (h *Hub) Broadcast(workspaceID, eventType, actorID string, payload any) {
@@ -108,6 +147,34 @@ func (h *Hub) ConnectionCount(workspaceID string) int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.workspaces[workspaceID])
+}
+
+func (h *Hub) OnlineUserIDs(workspaceID string) []string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.onlineUsersLocked(workspaceID)
+}
+
+func (h *Hub) hasUserLocked(workspaceID, userID string) bool {
+	for c := range h.workspaces[workspaceID] {
+		if c.userID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) onlineUsersLocked(workspaceID string) []string {
+	seen := make(map[string]struct{})
+	for c := range h.workspaces[workspaceID] {
+		seen[c.userID] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for uid := range seen {
+		out = append(out, uid)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (h *Hub) ServeClient(c *client) {

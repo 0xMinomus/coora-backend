@@ -29,7 +29,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *autoMigrate {
+	if *autoMigrate || os.Getenv("AUTO_MIGRATE") == "true" {
 		migURL := cfg.DirectURL
 		if migURL == "" {
 			migURL = cfg.DatabaseURL
