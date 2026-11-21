@@ -6,17 +6,22 @@ import (
 )
 
 var (
-	ErrEmailTaken   = errors.New("email already registered")
-	ErrInvalidCreds = errors.New("invalid email or password")
-	ErrInvalidToken = errors.New("invalid or expired token")
-	ErrUserNotFound = errors.New("user not found")
-	ErrValidation   = errors.New("validation failed")
+	ErrEmailTaken         = errors.New("email already registered")
+	ErrInvalidCreds       = errors.New("invalid email or password")
+	ErrInvalidToken       = errors.New("invalid or expired token")
+	ErrUserNotFound       = errors.New("user not found")
+	ErrValidation         = errors.New("validation failed")
+	ErrAuthDisabled       = errors.New("password authentication is disabled; use Google login")
+	ErrGoogleUnconfigured = errors.New("google OAuth is not configured on the server")
+	ErrInvalidGoogleToken = errors.New("invalid or unverified Google token")
 )
 
 type User struct {
 	ID           string    `json:"id"`
 	Email        string    `json:"email"`
 	PasswordHash string    `json:"-"`
+	GoogleSub    *string   `json:"-"`
+	AuthProvider string    `json:"auth_provider"`
 	DisplayName  string    `json:"display_name"`
 	AvatarURL    string    `json:"avatar_url"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -29,6 +34,15 @@ type RefreshTokenRecord struct {
 	TokenHash string
 	ExpiresAt time.Time
 	RevokedAt *time.Time
+	CreatedAt time.Time
+}
+
+type GoogleLoginCodeRecord struct {
+	ID        string
+	CodeHash  string
+	UserID    string
+	ExpiresAt time.Time
+	UsedAt    *time.Time
 	CreatedAt time.Time
 }
 

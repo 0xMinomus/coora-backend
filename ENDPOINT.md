@@ -28,7 +28,7 @@ Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutte
 }
 ```
 
-Kode error umum: `unauthenticated` (`401`), `invalid_credentials` (`401`), `invalid_token` (`401`), `forbidden` (`403`), `not_found` (`404`), `email_taken` (`409`), `version_conflict` (`409`), `google_not_connected` (`409`), `validation_error` (`400`), `livekit_unconfigured` / `google_unconfigured` (`503`), `google_upstream_error` (`502`).
+Kode error umum: `unauthenticated` (`401`), `invalid_credentials` (`401`), `invalid_token` (`401`), `invalid_google_token` (`401`), `invalid_code` (`401`), `forbidden` (`403`), `auth_method_disabled` (`403`), `not_found` (`404`), `email_taken` (`409`), `version_conflict` (`409`), `google_not_connected` (`409`), `validation_error` (`400`), `livekit_unconfigured` / `google_unconfigured` (`503`), `google_upstream_error` (`502`).
 
 ### Autentikasi Header
 Semua endpoint terproteksi mewajibkan header:
@@ -46,16 +46,27 @@ Authorization: Bearer <access_token>
 
 ---
 
-## 3. Auth (Custom Go Auth — Non Supabase Auth)
+## 3. Auth (Google-Only Sign-In + Custom Go JWT/Refresh)
+
+> Kebijakan aktif tim: login hanya memakai **Google Sign-In** (`ALLOW_PASSWORD_AUTH=false` secara default sehingga `/auth/register` dan `/auth/login` mengembalikan `403 auth_method_disabled`).
+
+Dua alur Google Sign-In tersedia:
+1. **Google ID Token langsung** (`POST /api/v1/auth/google`): kirim `id_token` dari Google Identity Services / Flutter `google_sign_in`.
+2. **OAuth2 Redirect Browser** (`GET /api/v1/auth/google/start` → `/auth/google/callback` → redirect `GOOGLE_LOGIN_SUCCESS_REDIRECT?code=<one_time_code>` → `POST /api/v1/auth/google/exchange`).
 
 | Method | Path | Auth | Body / Query | Response `data` |
 | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/auth/register` | Publik | `{"email","password","display_name"}` (password ≥ 8 char) | `{access_token, refresh_token, token_type, expires_at, user}` |
-| `POST` | `/api/v1/auth/login` | Publik | `{"email","password"}` | `{access_token, refresh_token, token_type, expires_at, user}` |
+| `POST` | `/api/v1/auth/google` | Publik | `{"id_token"}` | `{access_token, refresh_token, token_type, expires_at, user}` |
+| `GET` | `/api/v1/auth/google/url` | Publik | `?redirect_to=...` (opsional, divalidasi CORS/default) | `{"auth_url": "https://accounts.google.com/..."}` |
+| `GET` | `/api/v1/auth/google/start` | Publik | `?redirect_to=...` | `302 Found` redirect ke halaman login Google |
+| `GET` | `/auth/google/callback` *(dan `/api/v1/auth/google/callback`)* | Browser Redirect | `?code=...&state=...` | Redirect ke frontend `?code=<one_time_code>` (atau JSON `{"code"}`) |
+| `POST` | `/api/v1/auth/google/exchange` | Publik | `{"code"}` *(sekali pakai, TTL 5 menit)* | `{access_token, refresh_token, token_type, expires_at, user}` |
 | `POST` | `/api/v1/auth/refresh` | Publik | `{"refresh_token"}` (single-use rotation) | `{access_token, refresh_token, token_type, expires_at, user}` |
 | `POST` | `/api/v1/auth/logout` | Publik | `{"refresh_token"}` | `{"logged_out": true}` |
 | `GET` | `/api/v1/auth/me` | Bearer | — | `User` object |
 | `PATCH` | `/api/v1/auth/me` | Bearer | `{"display_name","avatar_url"}` | `User` object |
+| `POST` | `/api/v1/auth/register` | Publik *(Nonaktif)* | `{"email","password","display_name"}` | `403 auth_method_disabled` bila `ALLOW_PASSWORD_AUTH=false` |
+| `POST` | `/api/v1/auth/login` | Publik *(Nonaktif)* | `{"email","password"}` | `403 auth_method_disabled` bila `ALLOW_PASSWORD_AUTH=false` |
 
 ---
 

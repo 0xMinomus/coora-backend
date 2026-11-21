@@ -4,21 +4,43 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/mail"
 	"strings"
 	"time"
 )
 
 type Service struct {
-	repo   Repository
-	tokens *TokenManager
+	repo              Repository
+	tokens            *TokenManager
+	allowPasswordAuth bool
+	googleCfg         GoogleConfig
+	httpClient        *http.Client
 }
 
 func NewService(repo Repository, tokens *TokenManager) *Service {
-	return &Service{repo: repo, tokens: tokens}
+	return NewServiceWithOptions(repo, tokens, true, GoogleConfig{})
+}
+
+func NewServiceWithOptions(repo Repository, tokens *TokenManager, allowPasswordAuth bool, googleCfg GoogleConfig) *Service {
+	googleCfg.normalize()
+	return &Service{
+		repo:              repo,
+		tokens:            tokens,
+		allowPasswordAuth: allowPasswordAuth,
+		googleCfg:         googleCfg,
+		httpClient:        &http.Client{Timeout: 20 * time.Second},
+	}
+}
+
+func (s *Service) AllowPasswordAuth() bool {
+	return s.allowPasswordAuth
 }
 
 func (s *Service) Register(ctx context.Context, email, password, displayName string) (AuthResult, error) {
+	if !s.allowPasswordAuth {
+		return AuthResult{}, ErrAuthDisabled
+	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	displayName = strings.TrimSpace(displayName)
 	if _, err := mail.ParseAddress(email); err != nil {
@@ -43,6 +65,9 @@ func (s *Service) Register(ctx context.Context, email, password, displayName str
 }
 
 func (s *Service) Login(ctx context.Context, email, password string) (AuthResult, error) {
+	if !s.allowPasswordAuth {
+		return AuthResult{}, ErrAuthDisabled
+	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" || password == "" {
 		return AuthResult{}, ErrInvalidCreds
@@ -54,7 +79,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (AuthResult
 		}
 		return AuthResult{}, err
 	}
-	if err := VerifyPassword(u.PasswordHash, password); err != nil {
+	if u.PasswordHash == "" || VerifyPassword(u.PasswordHash, password) != nil {
 		return AuthResult{}, ErrInvalidCreds
 	}
 	return s.issueSession(ctx, u)

@@ -9,7 +9,7 @@ Baca [AGENTS.md](AGENTS.md) sebelum pekerjaan apa pun. `AGENTS.md` tidak boleh d
 
 - **Go**: `1.27+` (`gin-gonic/gin`, `gorm.io/gorm`, `gorm.io/driver/postgres`, `golang-jwt/jwt/v5`, `golang.org/x/crypto`, `golang.org/x/net/websocket`)
 - **Database**: Supabase PostgreSQL (**koneksi PostgreSQL langsung via GORM / non Data API**, mendukung transaction pooler lewat `DB_SIMPLE_PROTOCOL=true` + `PreferSimpleProtocol`)
-- **Auth**: Custom auth di Go (bcrypt + access JWT HS256 + refresh token tersimpan hash di PostgreSQL; bukan Supabase Auth)
+- **Auth**: Google Sign-In only (`POST /api/v1/auth/google` ID token & OAuth2 redirect + `/auth/google/exchange`, `ALLOW_PASSWORD_AUTH=false`) dengan access JWT HS256 + refresh token tersimpan hash di PostgreSQL; bukan Supabase Auth
 - **Real-time**: WebSocket per workspace + LiveKit token signer untuk voice rooms
 - **Google Workspace**: OAuth scope `drive.file` dengan penyimpanan token per-user terenkripsi AES-256-GCM
 

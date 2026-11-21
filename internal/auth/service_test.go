@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,14 +21,18 @@ type memAuthRepo struct {
 	mu      sync.Mutex
 	users   map[string]User
 	byEmail map[string]string
+	bySub   map[string]string
 	tokens  map[string]RefreshTokenRecord
+	codes   map[string]GoogleLoginCodeRecord
 }
 
 func newMemAuthRepo() *memAuthRepo {
 	return &memAuthRepo{
 		users:   make(map[string]User),
 		byEmail: make(map[string]string),
+		bySub:   make(map[string]string),
 		tokens:  make(map[string]RefreshTokenRecord),
+		codes:   make(map[string]GoogleLoginCodeRecord),
 	}
 }
 
@@ -41,12 +47,47 @@ func (m *memAuthRepo) CreateUser(_ context.Context, email, passwordHash, display
 		ID:           uuid.NewString(),
 		Email:        email,
 		PasswordHash: passwordHash,
+		AuthProvider: "local",
 		DisplayName:  displayName,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
 	m.users[u.ID] = u
 	m.byEmail[email] = u.ID
+	return u, nil
+}
+
+func (m *memAuthRepo) UpsertGoogleUser(_ context.Context, googleSub, email, displayName, avatarURL string) (User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	email = strings.ToLower(strings.TrimSpace(email))
+	if id, ok := m.bySub[googleSub]; ok {
+		return m.users[id], nil
+	}
+	if id, ok := m.byEmail[email]; ok {
+		u := m.users[id]
+		sub := googleSub
+		u.GoogleSub = &sub
+		u.AuthProvider = "google"
+		m.users[id] = u
+		m.bySub[googleSub] = id
+		return u, nil
+	}
+	now := time.Now().UTC()
+	sub := googleSub
+	u := User{
+		ID:           uuid.NewString(),
+		Email:        email,
+		GoogleSub:    &sub,
+		AuthProvider: "google",
+		DisplayName:  displayName,
+		AvatarURL:    avatarURL,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	m.users[u.ID] = u
+	m.byEmail[email] = u.ID
+	m.bySub[googleSub] = u.ID
 	return u, nil
 }
 
@@ -118,6 +159,32 @@ func (m *memAuthRepo) RevokeRefreshToken(_ context.Context, tokenHash string) er
 		m.tokens[tokenHash] = rec
 	}
 	return nil
+}
+
+func (m *memAuthRepo) SaveGoogleLoginCode(_ context.Context, userID, codeHash string, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.codes[codeHash] = GoogleLoginCodeRecord{
+		ID:        uuid.NewString(),
+		CodeHash:  codeHash,
+		UserID:    userID,
+		ExpiresAt: expiresAt,
+		CreatedAt: time.Now().UTC(),
+	}
+	return nil
+}
+
+func (m *memAuthRepo) ConsumeGoogleLoginCode(_ context.Context, codeHash string) (User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.codes[codeHash]
+	if !ok || rec.UsedAt != nil || time.Now().UTC().After(rec.ExpiresAt) {
+		return User{}, ErrInvalidToken
+	}
+	now := time.Now().UTC()
+	rec.UsedAt = &now
+	m.codes[codeHash] = rec
+	return m.users[rec.UserID], nil
 }
 
 func TestAuthLifecycleAndHandlers(t *testing.T) {
@@ -219,5 +286,141 @@ func TestAuthLifecycleAndHandlers(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 login, got %d", w.Code)
+	}
+}
+
+func TestGoogleLoginFlowsAndPasswordDisabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mockGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "mock-access",
+				"id_token":     "valid-id-token",
+			})
+		case "/tokeninfo":
+			tok := r.URL.Query().Get("id_token")
+			if tok != "valid-id-token" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sub":            "google-sub-123",
+				"aud":            "google-client-id",
+				"email":          "student@univ.ac.id",
+				"email_verified": "true",
+				"name":           "Student A",
+				"picture":        "https://example.com/pic.png",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockGoogle.Close()
+
+	repo := newMemAuthRepo()
+	tm := NewTokenManager("test-secret-key-at-least-32-chars!!", 15*time.Minute, 24*time.Hour)
+	svc := NewServiceWithOptions(repo, tm, false, GoogleConfig{
+		ClientID:        "google-client-id",
+		ClientSecret:    "google-client-secret",
+		RedirectURL:     "http://localhost:8080/auth/google/callback",
+		StateSecret:     []byte("state-secret-key"),
+		SuccessRedirect: "http://localhost:3000/auth/callback",
+		AllowedOrigins:  []string{"http://localhost:3000"},
+		AuthBaseURL:     mockGoogle.URL + "/auth",
+		TokenURL:        mockGoogle.URL + "/token",
+		TokenInfoURL:    mockGoogle.URL + "/tokeninfo",
+	})
+	h := NewHandler(svc)
+
+	r := gin.New()
+	r.Use(httputil.RequestIDMiddleware())
+	api := r.Group("/api/v1")
+	h.RegisterRoutes(api, RequireAuth(tm))
+
+	// 1. Password register/login blocked with 403 when AllowPasswordAuth=false
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(`{"email":"a@b.com","password":"password123","display_name":"A"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when password auth disabled, got %d", w.Code)
+	}
+
+	// 2. Direct ID token login -> 200 and creates Google user
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/google", bytes.NewBufferString(`{"id_token":"valid-id-token"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 google id_token login, got %d: %s", w.Code, w.Body.String())
+	}
+	var idResp struct {
+		Data AuthResult `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &idResp)
+	if idResp.Data.User.Email != "student@univ.ac.id" || idResp.Data.User.AuthProvider != "google" || idResp.Data.AccessToken == "" {
+		t.Fatalf("unexpected google user response: %+v", idResp.Data)
+	}
+
+	// Invalid ID token -> 401
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/google", bytes.NewBufferString(`{"id_token":"bad-token"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad google token, got %d", w.Code)
+	}
+
+	// 3. OAuth redirect + one-time code exchange flow
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/url?redirect_to=https://evil.example.com", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 /auth/google/url, got %d", w.Code)
+	}
+	var urlResp struct {
+		Data struct {
+			AuthURL string `json:"auth_url"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &urlResp)
+	parsedAuth, _ := url.Parse(urlResp.Data.AuthURL)
+	state := parsedAuth.Query().Get("state")
+
+	if !IsGoogleLoginState([]byte("state-secret-key"), state) {
+		t.Fatal("expected IsGoogleLoginState to return true for login state")
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/callback?code=oauth-code-1&state="+url.QueryEscape(state), nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusFound {
+		t.Fatalf("expected 302 redirect from callback, got %d: %s", w.Code, w.Body.String())
+	}
+	loc := w.Header().Get("Location")
+	// Open redirect to evil.example.com must have been sanitized back to http://localhost:3000/auth/callback
+	if !strings.HasPrefix(loc, "http://localhost:3000/auth/callback?code=") {
+		t.Fatalf("unexpected redirect location: %s", loc)
+	}
+	locURL, _ := url.Parse(loc)
+	oneTimeCode := locURL.Query().Get("code")
+
+	exBody, _ := json.Marshal(map[string]string{"code": oneTimeCode})
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/google/exchange", bytes.NewReader(exBody))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 exchange, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Reusing single-use code -> 401
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/google/exchange", bytes.NewReader(exBody))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on reused code, got %d", w.Code)
 	}
 }
