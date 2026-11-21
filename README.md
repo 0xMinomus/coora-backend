@@ -71,7 +71,8 @@ Lihat [.env.example](.env.example). Variabel sensitif (`DATABASE_URL`, `JWT_SECR
   - **Real-time (WebSocket & LiveKit)** ditandai **TODO** dan memerlukan hosting stateful non-Vercel (VPS/Cloud Run/Railway/Fly.io), belum menjadi prioritas integrasi awal.
   - Uji live terhadap Google OAuth create-file (`GOOGLE_CLIENT_ID`/`SECRET`) dan LiveKit server belum dijalankan; alur link/embed Docs/Sheets/Slides, Auth, Workspace, dan Kanban sudah terverifikasi terhadap Supabase PostgreSQL live (`RUN_LIVE_DB_TEST=1`).
   - Fitur AI Gemini & paket Final Day (`Final 1`–`Final 3`) sengaja belum diimplementasikan.
-  - Detail endpoint & payload ada di [ENDPOINT.md](ENDPOINT.md).
+  - **Detail endpoint & kontrak mesin**: Lihat [ENDPOINT.md](ENDPOINT.md) dan spesifikasi OpenAPI di [api/openapi.yaml](api/openapi.yaml).
+- **Kebijakan privasi & penyimpanan saat ini**: Audio voice room bersifat stream WebRTC (LiveKit) dan **tidak pernah disimpan** ke PostgreSQL (`voice_participants` hanya menyimpan keikutsertaan aktif sementara); file Google Docs/Sheets/Slides tetap disimpan di Google Drive pengguna (`google_file_links` hanya menyimpan tautan/metadata); token OAuth di DB dienkripsi AES-256-GCM (`TOKEN_ENCRYPTION_KEY`).
 
 ## PDF acuan
 

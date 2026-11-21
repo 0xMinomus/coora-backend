@@ -1,0 +1,543 @@
+openapi: 3.0.3
+info:
+  title: Coora Backend API
+  version: 0.2.0
+  description: >
+    REST & Realtime API contract for Coora Student Space (Tim 0xAlpha, STACK 2026).
+    All protected endpoints require `Authorization: Bearer <access_token>`.
+    Voice audio streams via LiveKit WebRTC and is never persisted to PostgreSQL.
+servers:
+  - url: https://coora-backend.onrender.com
+    description: Production Render host (confirm exact domain)
+  - url: http://localhost:8080
+    description: Local development
+tags:
+  - name: Health
+  - name: Auth
+  - name: Home
+  - name: Workspaces
+  - name: Tasks
+  - name: Checkins
+  - name: Chat
+  - name: Schedules
+  - name: Notifications
+  - name: Google
+  - name: Realtime
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    CronSecretAuth:
+      type: apiKey
+      in: header
+      name: X-Cron-Secret
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+            request_id:
+              type: string
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        display_name: { type: string }
+        avatar_url: { type: string }
+        auth_provider: { type: string, example: google }
+        created_at: { type: string, format: date-time }
+    AuthResult:
+      type: object
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: '#/components/schemas/User' }
+    Workspace:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        my_role: { type: string, enum: [owner, member] }
+        created_at: { type: string, format: date-time }
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [not_started, in_progress, completed] }
+        priority: { type: string, enum: [low, medium, high] }
+        position: { type: integer }
+        labels:
+          type: array
+          items: { type: string }
+        assignee_id: { type: string, format: uuid, nullable: true }
+        due_at: { type: string, format: date-time, nullable: true }
+        version: { type: integer }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    HomeSummary:
+      type: object
+      properties:
+        onboarding:
+          type: object
+          properties:
+            has_workspace: { type: boolean }
+            has_invited_member: { type: boolean }
+            google_connected: { type: boolean }
+            has_task: { type: boolean }
+        workspaces:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              description: { type: string }
+              my_role: { type: string }
+              member_count: { type: integer }
+              total_tasks: { type: integer }
+              not_started_tasks: { type: integer }
+              in_progress_tasks: { type: integer }
+              completed_tasks: { type: integer }
+              progress_percent: { type: integer }
+              open_blockers: { type: integer }
+              active_voice_count: { type: integer }
+        my_tasks:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              workspace_id: { type: string, format: uuid }
+              workspace_name: { type: string }
+              title: { type: string }
+              status: { type: string }
+              priority: { type: string }
+              due_at: { type: string, format: date-time, nullable: true }
+              urgency: { type: string, enum: [overdue, due_soon, upcoming, none] }
+              version: { type: integer }
+        upcoming_schedules:
+          type: array
+          items: { type: object }
+        active_voice_sessions:
+          type: array
+          items:
+            type: object
+            properties:
+              workspace_id: { type: string, format: uuid }
+              workspace_name: { type: string }
+              room_name: { type: string }
+              participant_count: { type: integer }
+        needs_attention:
+          type: array
+          items: { type: object }
+        unread_notifications: { type: integer }
+paths:
+  /api/v1/health:
+    get:
+      tags: [Health]
+      summary: Liveness check and Supabase PostgreSQL ping
+      responses:
+        '200': { description: Healthy }
+        '503': { description: Database unreachable }
+  /api/v1/auth/google:
+    post:
+      tags: [Auth]
+      summary: Sign in directly with a Google ID token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id_token]
+              properties:
+                id_token: { type: string }
+      responses:
+        '200': { description: Authenticated }
+        '401': { description: Invalid Google ID token }
+  /api/v1/auth/google/url:
+    get:
+      tags: [Auth]
+      summary: Build Google OAuth login URL
+      parameters:
+        - in: query
+          name: redirect_to
+          schema: { type: string }
+      responses:
+        '200': { description: Auth URL returned }
+  /api/v1/auth/google/start:
+    get:
+      tags: [Auth]
+      summary: Redirect browser to Google OAuth consent screen
+      parameters:
+        - in: query
+          name: redirect_to
+          schema: { type: string }
+      responses:
+        '302': { description: Redirect to Google }
+  /auth/google/callback:
+    get:
+      tags: [Auth, Google]
+      summary: Shared Google OAuth callback (routes login vs Drive connect by HMAC state)
+      parameters:
+        - in: query
+          name: code
+          required: true
+          schema: { type: string }
+        - in: query
+          name: state
+          required: true
+          schema: { type: string }
+      responses:
+        '302': { description: Redirect to frontend with single-use login code or connected flag }
+  /api/v1/auth/google/exchange:
+    post:
+      tags: [Auth]
+      summary: Exchange single-use login code for Coora access & refresh tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200': { description: Authenticated }
+        '401': { description: Invalid, expired, or already used code }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate single-use refresh token
+      responses:
+        '200': { description: Rotated session }
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh token
+      responses:
+        '200': { description: Logged out }
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      security: [{ BearerAuth: [] }]
+      summary: Get current authenticated user profile
+      responses:
+        '200': { description: Current user }
+    patch:
+      tags: [Auth]
+      security: [{ BearerAuth: [] }]
+      summary: Update current user display name or avatar URL
+      responses:
+        '200': { description: Updated user }
+  /api/v1/home:
+    get:
+      tags: [Home]
+      security: [{ BearerAuth: [] }]
+      summary: Cross-workspace Beranda aggregation for F-02 onboarding and F-03 home dashboard
+      parameters:
+        - in: query
+          name: include_completed
+          schema: { type: boolean }
+      responses:
+        '200': { description: Home summary }
+  /api/v1/workspaces:
+    get:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      summary: List workspaces the user belongs to
+      responses:
+        '200': { description: Workspace list }
+    post:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      summary: Create a workspace (creator becomes owner)
+      responses:
+        '201': { description: Created workspace }
+  /api/v1/invitations/accept:
+    post:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      summary: Accept a workspace invitation token
+      responses:
+        '200': { description: Joined workspace }
+  /api/v1/workspaces/{workspaceId}:
+    get:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Workspace detail }
+    patch:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Updated workspace }
+    delete:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Deleted workspace }
+  /api/v1/workspaces/{workspaceId}/members:
+    get:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Workspace members }
+  /api/v1/workspaces/{workspaceId}/members/{userId}:
+    patch:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: userId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Member role updated }
+    delete:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: userId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Member removed }
+  /api/v1/workspaces/{workspaceId}/invitations:
+    get:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Invitation list }
+    post:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Invitation created with one-time token }
+  /api/v1/workspaces/{workspaceId}/tasks:
+    get:
+      tags: [Tasks]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: status, schema: { type: string, enum: [not_started, in_progress, completed] } }
+        - { in: query, name: assignee_id, schema: { type: string }, description: 'UUID or "me"' }
+      responses:
+        '200': { description: Task list }
+    post:
+      tags: [Tasks]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Created task }
+  /api/v1/workspaces/{workspaceId}/tasks/{taskId}:
+    get:
+      tags: [Tasks]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Task detail }
+    patch:
+      tags: [Tasks]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Updated task }
+        '409': { description: Optimistic lock version conflict }
+    delete:
+      tags: [Tasks]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Deleted task }
+  /api/v1/workspaces/{workspaceId}/tasks/{taskId}/checkins:
+    get:
+      tags: [Checkins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Task check-in history }
+    post:
+      tags: [Checkins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201': { description: Check-in created }
+  /api/v1/workspaces/{workspaceId}/checkins/blockers:
+    get:
+      tags: [Checkins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: status, schema: { type: string, enum: [open, acknowledged, resolved, all] } }
+      responses:
+        '200': { description: Blockers in workspace }
+  /api/v1/workspaces/{workspaceId}/checkins/{checkinId}:
+    patch:
+      tags: [Checkins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: checkinId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Blocker updated by coordinator }
+  /api/v1/workspaces/{workspaceId}/messages:
+    get:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Messages list }
+    post:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Message created }
+  /api/v1/workspaces/{workspaceId}/schedules:
+    get:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Schedule list }
+    post:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Schedule created }
+  /api/v1/notifications:
+    get:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      responses:
+        '200': { description: User notifications }
+  /api/v1/notifications/read-all:
+    post:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      responses:
+        '200': { description: All notifications marked read }
+  /api/v1/workspaces/{workspaceId}/notifications/sync-deadlines:
+    post:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Idempotent deadline notification sync summary }
+  /api/v1/internal/reminders/process:
+    post:
+      tags: [Notifications]
+      security: [{ CronSecretAuth: [] }]
+      summary: Global cron trigger for automated deadline notifications
+      responses:
+        '200': { description: Processed }
+  /api/v1/google/oauth/url:
+    get:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      responses:
+        '200': { description: Google Drive OAuth URL }
+  /api/v1/google/oauth/status:
+    get:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      responses:
+        '200': { description: Google Drive connection status }
+  /api/v1/google/oauth:
+    delete:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      responses:
+        '200': { description: Disconnected Google Drive OAuth }
+  /api/v1/workspaces/{workspaceId}/google/files:
+    get:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Linked Google Workspace files metadata }
+    post:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Created file in user's Google Drive and saved link }
+  /api/v1/workspaces/{workspaceId}/google/files/link:
+    post:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Linked existing Google Doc/Sheet/Slide }
+  /api/v1/workspaces/{workspaceId}/voice/active:
+    get:
+      tags: [Realtime]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Active LiveKit voice room status and current participant IDs }
+  /api/v1/workspaces/{workspaceId}/voice/token:
+    post:
+      tags: [Realtime]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Ephemeral LiveKit join token (no audio persisted) }
+  /api/v1/workspaces/{workspaceId}/voice/leave:
+    post:
+      tags: [Realtime]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Left voice room }
+  /api/v1/workspaces/{workspaceId}/voice/end:
+    post:
+      tags: [Realtime]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Ended voice session }
+  /api/v1/workspaces/{workspaceId}/ws/online:
+    get:
+      tags: [Realtime]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Online user IDs on workspace WebSocket hub }
