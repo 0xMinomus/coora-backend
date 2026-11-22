@@ -1,10 +1,10 @@
 # Backend Progress — Coora (`coora-backend`)
 
-Terakhir diperbarui: 2026-11-21 · Penanggung jawab: Art · Acuan produk/teknis: `coora-knowledge` (`PRD.md`, `TRD.md`).
+Terakhir diperbarui: 2026-11-22 · Penanggung jawab: Art · Acuan produk/teknis: `coora-knowledge` (`PRD.md`, `TRD.md`).
 
 > File ini melacak status implementasi backend secara jujur (selesai vs sedang dikerjakan vs belum dimulai) agar aman bila sesi terpotong di tengah jalan.
 
-## Keputusan Arsitektur Aktif (2026-11-21)
+## Keputusan Arsitektur Aktif (2026-11-22)
 - **Bahasa & HTTP Framework**: Go (`gin-gonic/gin`)
 - **Database**: Supabase PostgreSQL (**non Data API** — koneksi langsung PostgreSQL via **GORM** `gorm.io/gorm` + `gorm.io/driver/postgres` dengan `PreferSimpleProtocol` + migrasi SQL `000001`–`000004`)
 - **Autentikasi**: **Google Sign-In only** (`POST /api/v1/auth/google` ID token + OAuth2 redirect `GET /api/v1/auth/google/start|url` → `/auth/google/callback` → `POST /api/v1/auth/google/exchange`) dengan access JWT HS256 + refresh token tersimpan hash di DB (**bukan** Supabase Auth). `ALLOW_PASSWORD_AUTH=false` menonaktifkan `/auth/register` dan `/auth/login` (`403 auth_method_disabled`).
@@ -15,12 +15,13 @@ Terakhir diperbarui: 2026-11-21 · Penanggung jawab: Art · Acuan produk/teknis:
 ---
 
 ## Sedang Dikerjakan (In Progress)
-- Diskusi pemilihan hosting stateful & kredensial layanan eksternal (LiveKit Cloud / Google OAuth redirect produksi) setelah login Google selesai diverifikasi.
+- Integrasi E2E `coora-frontend` (Anggra) menggunakan [HANDOFF.md](HANDOFF.md) & konfirmasi domain Vercel final untuk `CORS_ALLOWED_ORIGINS` serta `GOOGLE_LOGIN_SUCCESS_REDIRECT`.
 
 ---
 
 ## Sudah Diimplementasi & Terverifikasi (Done)
-- [x] `PROGRESS.md`, `ENDPOINT.md`, `.env.example`, `go.mod`, `go.sum`
+- [x] `PROGRESS.md`, `ENDPOINT.md`, `HANDOFF.md`, `api/openapi.yaml`, `.env.example`, `go.mod`, `go.sum`
+- [x] **Deploy Live Stateful di Windows Azure VM (`https://20-205-4-142.sslip.io`)**: `coora-api` + Caddy auto-HTTPS (`80`/`443`), terverifikasi live `GET /api/v1/health` (`db: ok`) & `GET /api/v1/auth/google/url` over HTTPS.
 - [x] Skema SQL migrasi Supabase PostgreSQL (`000001_init`, `000002_notifications_and_checkins`, `000003_voice_participants`, `000004_google_auth`) — **diterapkan ke Supabase PostgreSQL live via `DIRECT_URL` (`go run ./cmd/migrate`)**
 - [x] Konfigurasi & DB GORM (`internal/config`, `internal/db`: dukungan `DATABASE_URL` transaction pooler `?pgbouncer=true` + `DIRECT_URL` untuk migrasi) — **terverifikasi koneksi live Supabase port 6543**
 - [x] Modul Auth Google-Only (`internal/auth`: `POST /auth/google` ID token, `GET /auth/google/start|url`, callback `/auth/google/callback`, `POST /auth/google/exchange`, `ALLOW_PASSWORD_AUTH=false`, refresh token rotation, logout, profile me, JWT middleware) — **unit test + live Supabase PostgreSQL lulus**
@@ -42,8 +43,8 @@ Terakhir diperbarui: 2026-11-21 · Penanggung jawab: Art · Acuan produk/teknis:
 - **Konfirmasi Tim — Keamanan / Enkripsi E2EE vs Data Non-Storage**:
   - **Sudah diterapkan di kode**: Zero permanent audio storage (`voice_participants` hanya menyimpan daftar peserta aktif sementara), file Google Docs/Sheets/Slides tetap di Drive pengguna (`google_file_links` hanya menyimpan URL/ID), transport TLS/WSS + WebRTC DTLS-SRTP (LiveKit), dan token OAuth di DB dienkripsi AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) sementara refresh/invite/login token disimpan sebagai SHA-256 hash.
   - **Perlu konfirmasi tim (Art/Andika/Abilian)**: jika yang dimaksud *"end-to-end encryption"* adalah enkripsi klien-ke-klien (*client-side E2EE* di mana server pun tidak dapat membaca isi chat/task), fitur server-side seperti pengingat deadline, filter tugas, dan AI ringkasan Final Day perlu disesuaikan atau dibatasi scope field E2EE-nya.
-- **Hosting Stateful + Kredensial LiveKit Nyata**: Deploy [Dockerfile](Dockerfile) ke Render sesuai panduan handoff dan isi `LIVEKIT_API_SECRET` serta redirect URL produksi.
-- **Google OAuth Live Browser Test**: Uji klik login Google → `/auth/google/callback` → `POST /api/v1/auth/google/exchange` serta `POST /workspaces/:id/google/files` ke Google API nyata lewat browser.
+- **Hosting Stateful + Kredensial LiveKit Nyata**: Sudah online di Azure VM `https://20-205-4-142.sslip.io` (`coora-api` + Caddy HTTPS/WSS); pastikan kedua proses dipasang sebagai background service Windows agar tetap hidup setelah RDP ditutup, serta `LIVEKIT_API_SECRET` terisi di `.env` VM.
+- **Google OAuth Live Browser Test**: Pastikan `https://20-205-4-142.sslip.io/auth/google/callback` sudah ditambahkan ke Google Cloud Console Authorized Redirect URIs, lalu uji klik login Google → `POST /api/v1/auth/google/exchange` serta `POST /workspaces/:id/google/files` lewat browser.
 - **Kebersihan skema lama**: Putuskan apakah `schedule_availabilities` dihapus pada migrasi berikutnya.
 - **Paket Final (`Final 1`–`Final 3`)**: AI ringkasan rapat, template proyek kuliah, ekspor PDF/CSV sengaja ditahan sampai diminta khusus / Final Day.
 - E2E dengan Flutter Web (`coora-frontend`).
