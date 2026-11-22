@@ -21,7 +21,7 @@ Terakhir diperbarui: 2026-11-22 · Penanggung jawab: Art · Acuan produk/teknis:
 
 ## Sudah Diimplementasi & Terverifikasi (Done)
 - [x] `PROGRESS.md`, `ENDPOINT.md`, `HANDOFF.md`, `api/openapi.yaml`, `.env.example`, `go.mod`, `go.sum`
-- [x] **Deploy Live Stateful di Windows Azure VM (`https://20-205-4-142.sslip.io`)**: `coora-api` + Caddy auto-HTTPS (`80`/`443`), terverifikasi live `GET /api/v1/health` (`db: ok`) & `GET /api/v1/auth/google/url` over HTTPS.
+- [x] **Deploy Live Stateful 24/7 di Windows Azure VM (`https://20-205-4-142.sslip.io`)**: `coora-api` + Caddy auto-HTTPS (`80`/`443`) terpasang sebagai Windows Scheduled Tasks (`CooraAPI` & `CooraCaddy`, `AtStartup` under `SYSTEM`), Azure NSG + Windows Firewall terbuka, Google Console & LiveKit Cloud secret terisi di VM, dan terverifikasi online via HTTPS (`GET /api/v1/health` `db: ok`, `GET /api/v1/auth/google/url`, `GET /api/v1/invitations/preview`).
 - [x] Skema SQL migrasi Supabase PostgreSQL (`000001_init`, `000002_notifications_and_checkins`, `000003_voice_participants`, `000004_google_auth`) — **diterapkan ke Supabase PostgreSQL live via `DIRECT_URL` (`go run ./cmd/migrate`)**
 - [x] Konfigurasi & DB GORM (`internal/config`, `internal/db`: dukungan `DATABASE_URL` transaction pooler `?pgbouncer=true` + `DIRECT_URL` untuk migrasi) — **terverifikasi koneksi live Supabase port 6543**
 - [x] Modul Auth Google-Only (`internal/auth`: `POST /auth/google` ID token, `GET /auth/google/start|url`, callback `/auth/google/callback`, `POST /auth/google/exchange`, `ALLOW_PASSWORD_AUTH=false`, refresh token rotation, logout, profile me, JWT middleware) — **unit test + live Supabase PostgreSQL lulus**
@@ -39,12 +39,10 @@ Terakhir diperbarui: 2026-11-22 · Penanggung jawab: Art · Acuan produk/teknis:
 ---
 
 ## TODO / Keputusan Terbuka & Belum Teruji Live (Pending / Known Gaps)
-- **Terselesaikan (21 Nov 2026)**: Login Google-only (`F-01`), endpoint Beranda lintas workspace `GET /api/v1/home` (`F-02`/`F-03`), filter `?assignee_id=` pada `/tasks`, dan kontrak `api/openapi.yaml` (sesuai `TRD.md`) sudah selesai.
-- **Konfirmasi Tim — Keamanan / Enkripsi E2EE vs Data Non-Storage**:
-  - **Sudah diterapkan di kode**: Zero permanent audio storage (`voice_participants` hanya menyimpan daftar peserta aktif sementara), file Google Docs/Sheets/Slides tetap di Drive pengguna (`google_file_links` hanya menyimpan URL/ID), transport TLS/WSS + WebRTC DTLS-SRTP (LiveKit), dan token OAuth di DB dienkripsi AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) sementara refresh/invite/login token disimpan sebagai SHA-256 hash.
-  - **Perlu konfirmasi tim (Art/Andika/Abilian)**: jika yang dimaksud *"end-to-end encryption"* adalah enkripsi klien-ke-klien (*client-side E2EE* di mana server pun tidak dapat membaca isi chat/task), fitur server-side seperti pengingat deadline, filter tugas, dan AI ringkasan Final Day perlu disesuaikan atau dibatasi scope field E2EE-nya.
-- **Hosting Stateful + Kredensial LiveKit Nyata**: Sudah online di Azure VM `https://20-205-4-142.sslip.io` (`coora-api` + Caddy HTTPS/WSS); pastikan kedua proses dipasang sebagai background service Windows agar tetap hidup setelah RDP ditutup, serta `LIVEKIT_API_SECRET` terisi di `.env` VM.
-- **Google OAuth Live Browser Test**: Pastikan `https://20-205-4-142.sslip.io/auth/google/callback` sudah ditambahkan ke Google Cloud Console Authorized Redirect URIs, lalu uji klik login Google → `POST /api/v1/auth/google/exchange` serta `POST /workspaces/:id/google/files` lewat browser.
-- **Kebersihan skema lama**: Putuskan apakah `schedule_availabilities` dihapus pada migrasi berikutnya.
-- **Paket Final (`Final 1`–`Final 3`)**: AI ringkasan rapat, template proyek kuliah, ekspor PDF/CSV sengaja ditahan sampai diminta khusus / Final Day.
-- E2E dengan Flutter Web (`coora-frontend`).
+- **Fase 1 (Pre-Deploy & Backend Semifinal) Selesai (22 Nov 2026)**: Backend live 24/7 di `https://20-205-4-142.sslip.io`, seluruh endpoint Semifinal (`F-01`–`F-22`), Google Drive OAuth, WebSocket hub, dan LiveKit token siap digunakan.
+- **Fase 2 (Integrasi & Pengujian Browser / FE)**:
+  - **Konfirmasi URL Vercel final (`coora-frontend`)**: update `CORS_ALLOWED_ORIGINS`, `GOOGLE_LOGIN_SUCCESS_REDIRECT`, `GOOGLE_OAUTH_SUCCESS_REDIRECT` di `C:\coora\.env` VM (+ restart task `CooraAPI`) dan Authorized JavaScript origins Google Cloud Console.
+  - **Uji Browser & LiveKit E2E**: klik login Google browser end-to-end → `/auth/google/exchange`, buat file Google Drive (`POST /workspaces/:id/google/files`), voice join/leave nyata via LiveKit Cloud, dan koneksi penuh Flutter Web.
+  - **Konfirmasi Tim — Keamanan / Enkripsi E2EE vs Data Non-Storage**: putuskan jika ada field teks yang perlu client-side E2EE (ingat: audio & isi Docs sudah tidak pernah disimpan di PostgreSQL; OAuth token dienkripsi AES-256-GCM; transport HTTPS/WSS + LiveKit WebRTC).
+  - **Kebersihan skema lama**: putuskan apakah `schedule_availabilities` dihapus pada migrasi berikutnya.
+  - **Paket Final (`Final 1`–`Final 2` / AI)**: ringkasan rapat Gemini + template proyek (serta kepastian hapus `Final 3` dan scope pasca-semifinal `FR-20`/`FR-21`) dikerjakan pada fase lanjutan sesuai arahan PM/tim.
