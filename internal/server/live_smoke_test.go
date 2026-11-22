@@ -206,11 +206,23 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &invResp)
 
+	// Public invite preview before login/accept (F-08)
+	w = doReq(http.MethodGet, "/api/v1/invitations/preview?token="+invResp.Data.Token, "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"valid"`) || !strings.Contains(w.Body.String(), "Smoke Owner") {
+		t.Fatalf("public invite preview before accept failed: %d %s", w.Code, w.Body.String())
+	}
+
 	w = doReq(http.MethodPost, "/api/v1/invitations/accept", auth2.Data.AccessToken, map[string]string{
 		"token": invResp.Data.Token,
 	})
 	if w.Code != http.StatusOK {
 		t.Fatalf("accept invite failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Invite preview after accept (F-09)
+	w = doReq(http.MethodGet, "/api/v1/invitations/preview?token="+invResp.Data.Token, "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"accepted"`) {
+		t.Fatalf("public invite preview after accept failed: %d %s", w.Code, w.Body.String())
 	}
 
 	// 5. Kanban Task CRUD + Move + Optimistic Lock

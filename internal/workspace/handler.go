@@ -19,6 +19,10 @@ func NewHandler(repo Repository) *Handler {
 	return &Handler{repo: repo}
 }
 
+func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
+	api.GET("/invitations/preview", h.previewInvitation)
+}
+
 func (h *Handler) RegisterRootRoutes(protected *gin.RouterGroup) {
 	protected.GET("/workspaces", h.listWorkspaces)
 	protected.POST("/workspaces", h.createWorkspace)
@@ -201,6 +205,24 @@ func (h *Handler) revokeInvitation(c *gin.Context) {
 		return
 	}
 	httputil.JSON(c, http.StatusOK, gin.H{"revoked": true})
+}
+
+func (h *Handler) previewInvitation(c *gin.Context) {
+	token := strings.TrimSpace(c.Query("token"))
+	if token == "" {
+		httputil.BadRequest(c, "validation_error", "token query parameter is required")
+		return
+	}
+	preview, err := h.repo.PreviewInvitation(c.Request.Context(), token)
+	if err != nil {
+		if errors.Is(err, ErrInvitationInvalid) {
+			httputil.NotFound(c, "invalid_invitation", "invitation not found")
+			return
+		}
+		httputil.InternalError(c, "failed to preview invitation")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, preview)
 }
 
 func (h *Handler) acceptInvitation(c *gin.Context) {

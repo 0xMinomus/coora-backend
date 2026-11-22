@@ -30,6 +30,7 @@ type Repository interface {
 	CreateInvitation(ctx context.Context, workspaceID, createdBy, email, role string, ttl time.Duration) (CreatedInvitation, error)
 	ListInvitations(ctx context.Context, workspaceID string) ([]Invitation, error)
 	RevokeInvitation(ctx context.Context, workspaceID, invitationID string) error
+	PreviewInvitation(ctx context.Context, plainToken string) (InvitationPreview, error)
 	AcceptInvitation(ctx context.Context, plainToken, userID, userEmail string) (Workspace, error)
 }
 
@@ -335,6 +336,57 @@ func (r *GormRepository) RevokeInvitation(ctx context.Context, workspaceID, invi
 		return ErrInvitationInvalid
 	}
 	return nil
+}
+
+func (r *GormRepository) PreviewInvitation(ctx context.Context, plainToken string) (InvitationPreview, error) {
+	hash := hashInviteToken(plainToken)
+	type row struct {
+		WorkspaceID          string     `gorm:"column:workspace_id"`
+		WorkspaceName        string     `gorm:"column:workspace_name"`
+		WorkspaceDescription string     `gorm:"column:workspace_description"`
+		InviterName          string     `gorm:"column:inviter_name"`
+		MemberCount          int        `gorm:"column:member_count"`
+		Role                 string     `gorm:"column:role"`
+		ExpiresAt            time.Time  `gorm:"column:expires_at"`
+		AcceptedAt           *time.Time `gorm:"column:accepted_at"`
+		RevokedAt            *time.Time `gorm:"column:revoked_at"`
+	}
+	var out row
+	res := r.db.WithContext(ctx).Raw(`
+		SELECT
+			i.workspace_id,
+			w.name AS workspace_name,
+			w.description AS workspace_description,
+			u.display_name AS inviter_name,
+			(SELECT COUNT(*) FROM workspace_members wm WHERE wm.workspace_id = w.id) AS member_count,
+			i.role,
+			i.expires_at,
+			i.accepted_at,
+			i.revoked_at
+		FROM invitations i
+		JOIN workspaces w ON w.id = i.workspace_id
+		JOIN users u ON u.id = i.created_by
+		WHERE i.token_hash = ?
+		LIMIT 1
+	`, hash).Scan(&out)
+	if res.Error != nil {
+		return InvitationPreview{}, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return InvitationPreview{}, ErrInvitationInvalid
+	}
+	status := ClassifyInvitationStatus(out.RevokedAt, out.AcceptedAt, out.ExpiresAt, time.Now().UTC())
+	return InvitationPreview{
+		Status:               status,
+		Valid:                status == "valid",
+		WorkspaceID:          out.WorkspaceID,
+		WorkspaceName:        out.WorkspaceName,
+		WorkspaceDescription: out.WorkspaceDescription,
+		InviterName:          out.InviterName,
+		MemberCount:          out.MemberCount,
+		Role:                 out.Role,
+		ExpiresAt:            out.ExpiresAt,
+	}, nil
 }
 
 func (r *GormRepository) AcceptInvitation(ctx context.Context, plainToken, userID, userEmail string) (Workspace, error) {

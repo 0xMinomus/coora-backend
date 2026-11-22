@@ -276,6 +276,18 @@ paths:
       summary: Create a workspace (creator becomes owner)
       responses:
         '201': { description: Created workspace }
+  /api/v1/invitations/preview:
+    get:
+      tags: [Workspaces]
+      summary: Public pre-login invitation preview for F-08/F-09 screens
+      parameters:
+        - in: query
+          name: token
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Invitation status & safe workspace metadata }
+        '404': { description: Invitation token not found }
   /api/v1/invitations/accept:
     post:
       tags: [Workspaces]
