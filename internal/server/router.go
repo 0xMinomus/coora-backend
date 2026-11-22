@@ -69,6 +69,7 @@ func NewRouter(d Deps) *gin.Engine {
 
 	authMW := auth.RequireAuth(d.TokenManager)
 	d.AuthHandler.RegisterRoutes(api, authMW)
+	d.WorkspaceH.RegisterPublicRoutes(api)
 	d.GoogleH.RegisterRoutes(api, authMW)
 	d.RealtimeH.RegisterWSRoute(api)
 	if d.NotificationH != nil {

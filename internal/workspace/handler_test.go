@@ -180,6 +180,28 @@ func (m *memWSRepo) ListInvitations(_ context.Context, workspaceID string) ([]In
 
 func (m *memWSRepo) RevokeInvitation(_ context.Context, _, _ string) error { return nil }
 
+func (m *memWSRepo) PreviewInvitation(_ context.Context, plainToken string) (InvitationPreview, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ci, ok := m.invites[plainToken]
+	if !ok {
+		return InvitationPreview{}, ErrInvitationInvalid
+	}
+	ws := m.spaces[ci.Invitation.WorkspaceID]
+	status := ClassifyInvitationStatus(ci.Invitation.RevokedAt, ci.Invitation.AcceptedAt, ci.Invitation.ExpiresAt, time.Now().UTC())
+	return InvitationPreview{
+		Status:               status,
+		Valid:                status == "valid",
+		WorkspaceID:          ws.ID,
+		WorkspaceName:        ws.Name,
+		WorkspaceDescription: ws.Description,
+		InviterName:          "Owner",
+		MemberCount:          len(m.members[ws.ID]),
+		Role:                 ci.Invitation.Role,
+		ExpiresAt:            ci.Invitation.ExpiresAt,
+	}, nil
+}
+
 func (m *memWSRepo) AcceptInvitation(_ context.Context, plainToken, userID, _ string) (Workspace, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -205,6 +227,7 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 	actorEmail := "owner@example.com"
 
 	r := gin.New()
+	h.RegisterPublicRoutes(r.Group("/api/v1"))
 	protected := r.Group("/api/v1", func(c *gin.Context) {
 		c.Set(auth.ContextUserIDKey, actorID)
 		c.Set(auth.ContextUserEmailKey, actorEmail)
@@ -249,6 +272,27 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &invResp)
 
+	// 3b. Public invitation preview (unauthenticated F-08) -> valid
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/invitations/preview?token="+invResp.Data.Token, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 invitation preview, got %d: %s", w.Code, w.Body.String())
+	}
+	var prevResp struct {
+		Data InvitationPreview `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &prevResp)
+	if !prevResp.Data.Valid || prevResp.Data.Status != "valid" || prevResp.Data.WorkspaceName != "Team Alpha" || prevResp.Data.MemberCount != 1 {
+		t.Fatalf("unexpected invitation preview: %+v", prevResp.Data)
+	}
+
+	// Unknown token -> 404
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/invitations/preview?token=unknown-token", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 unknown invite token, got %d", w.Code)
+	}
+
 	// 4. Non-member blocked -> 403
 	memberID := uuid.NewString()
 	actorID = memberID
@@ -267,6 +311,26 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 accept invitation, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 5b. Public invitation preview after accept (F-09) -> accepted (valid=false)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/invitations/preview?token="+invResp.Data.Token, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 post-accept preview, got %d", w.Code)
+	}
+	var usedPrev struct {
+		Data InvitationPreview `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &usedPrev)
+	if usedPrev.Data.Valid || usedPrev.Data.Status != "accepted" {
+		t.Fatalf("expected accepted/invalid preview, got %+v", usedPrev.Data)
+	}
+	past := time.Now().UTC().Add(-time.Minute)
+	future := time.Now().UTC().Add(time.Minute)
+	if ClassifyInvitationStatus(&past, nil, future, time.Now().UTC()) != "revoked" ||
+		ClassifyInvitationStatus(nil, nil, past, time.Now().UTC()) != "expired" {
+		t.Fatalf("unexpected ClassifyInvitationStatus result")
 	}
 
 	// 6. Member cannot create invitation -> 403

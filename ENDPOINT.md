@@ -102,6 +102,7 @@ Semua endpoint `/workspaces/:workspaceId/...` otomatis memvalidasi bahwa user ad
 | `GET` | `/api/v1/workspaces/:workspaceId/invitations` | Member | — | `Invitation[]` |
 | `POST` | `/api/v1/workspaces/:workspaceId/invitations` | Owner | `{"email"?: "", "role"?: "member", "expires_in_hours"?: 72}` | `{invitation, token}` *(token plaintext hanya dikembalikan sekali saat dibuat)* |
 | `DELETE` | `/api/v1/workspaces/:workspaceId/invitations/:invitationId` | Owner | — | `{"revoked": true}` |
+| `GET` | `/api/v1/invitations/preview` | Publik | `?token=<invite_token>` | `{status: "valid"\|"expired"\|"revoked"\|"accepted", valid, workspace_id, workspace_name, workspace_description, inviter_name, member_count, role, expires_at}` *(untuk layar pratinjau `F-08`/`F-09` sebelum login)* |
 | `POST` | `/api/v1/invitations/accept` | Auth | `{"token"}` | `Workspace` |
 
 ---

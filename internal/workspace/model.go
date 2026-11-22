@@ -49,3 +49,30 @@ type CreatedInvitation struct {
 	Invitation Invitation `json:"invitation"`
 	Token      string     `json:"token"`
 }
+
+// InvitationPreview holds non-sensitive public invite metadata for pre-login F-08/F-09 screens.
+type InvitationPreview struct {
+	Status               string    `json:"status"`
+	Valid                bool      `json:"valid"`
+	WorkspaceID          string    `json:"workspace_id"`
+	WorkspaceName        string    `json:"workspace_name"`
+	WorkspaceDescription string    `json:"workspace_description"`
+	InviterName          string    `json:"inviter_name"`
+	MemberCount          int       `json:"member_count"`
+	Role                 string    `json:"role"`
+	ExpiresAt            time.Time `json:"expires_at"`
+}
+
+// ClassifyInvitationStatus returns "revoked", "accepted", "expired", or "valid".
+func ClassifyInvitationStatus(revokedAt, acceptedAt *time.Time, expiresAt, now time.Time) string {
+	switch {
+	case revokedAt != nil:
+		return "revoked"
+	case acceptedAt != nil:
+		return "accepted"
+	case !now.Before(expiresAt):
+		return "expired"
+	default:
+		return "valid"
+	}
+}
