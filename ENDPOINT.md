@@ -1,8 +1,8 @@
 # ENDPOINT.md — Coora Backend API & Realtime Handoff
 
-Versi: **v0.1 (Initial Scaffold)** · Tanggal: 2026-11-20 · Base Path: `/api/v1`
+Versi: **v0.3 (Live Azure VM + F-01..F-22 Ready)** · Tanggal: 2026-11-22 · Base Path: `/api/v1` · Production Host: `https://20-205-4-142.sslip.io`
 
-Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutter Web). Seluruh timestamp memakai format **ISO 8601 UTC**.
+Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutter Web). Lihat juga panduan langkah demi langkah di [HANDOFF.md](HANDOFF.md) dan kontrak mesin di [api/openapi.yaml](api/openapi.yaml). Seluruh timestamp memakai format **ISO 8601 UTC**.
 
 ---
 
@@ -28,7 +28,7 @@ Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutte
 }
 ```
 
-Kode error umum: `unauthenticated` (`401`), `invalid_credentials` (`401`), `invalid_token` (`401`), `invalid_google_token` (`401`), `invalid_code` (`401`), `forbidden` (`403`), `auth_method_disabled` (`403`), `not_found` (`404`), `email_taken` (`409`), `version_conflict` (`409`), `google_not_connected` (`409`), `validation_error` (`400`), `livekit_unconfigured` / `google_unconfigured` (`503`), `google_upstream_error` (`502`).
+Kode error umum: `unauthenticated` (`401`), `invalid_credentials` (`401`), `invalid_token` (`401`), `invalid_google_token` (`401`), `invalid_code` (`401`), `invalid_invitation` (`400`/`404`), `forbidden` (`403`), `auth_method_disabled` (`403`), `not_found` (`404`), `email_taken` (`409`), `version_conflict` (`409`), `google_not_connected` (`409`), `validation_error` (`400`), `livekit_unconfigured` / `google_unconfigured` (`503`), `google_upstream_error` (`502`).
 
 ### Autentikasi Header
 Semua endpoint terproteksi mewajibkan header:
@@ -173,12 +173,12 @@ Priority valid: `low`, `medium`, `high`.
 
 ---
 
-## 8. Real-time: WebSocket & LiveKit Voice *(Ready for Stateful Host — Non-Vercel)*
+## 8. Real-time: WebSocket & LiveKit Voice *(Live di Stateful Azure VM Host)*
 
-> **Catatan Infrastruktur**: Endpoint WebSocket & LiveKit sudah lengkap di server Go (`cmd/api` + `Dockerfile`). Untuk menjalankannya di produksi, deploy ke host stateful (Railway/Render/Fly.io/Cloud Run/VPS) dengan `LIVEKIT_*` terisi; deployment serverless Vercel hanya menjalankan endpoint REST stateless.
+> **Catatan Infrastruktur**: Endpoint WebSocket (`wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws`) & LiveKit voice sudah berjalan di host stateful Azure VM (`coora-api.exe` + Caddy HTTPS/WSS) dengan [Dockerfile](Dockerfile) tetap tersedia bila pindah host.
 
 ### A. WebSocket Workspace Events
-- **URL**: `ws(s)://<host>/api/v1/workspaces/:workspaceId/ws?token=<access_token>` (atau header `Authorization: Bearer <access_token>`).
+- **URL**: `wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws?token=<access_token>` (atau header `Authorization: Bearer <access_token>`).
 - **Format Event Server → Client**:
 ```json
 {
