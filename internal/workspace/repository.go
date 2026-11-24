@@ -327,7 +327,7 @@ func (r *GormRepository) ListInvitations(ctx context.Context, workspaceID string
 func (r *GormRepository) RevokeInvitation(ctx context.Context, workspaceID, invitationID string) error {
 	res := r.db.WithContext(ctx).
 		Model(&invitationRow{}).
-		Where("id = ? AND workspace_id = ? AND revoked_at IS NULL AND accepted_at IS NULL", invitationID, workspaceID).
+		Where("id = ? AND workspace_id = ? AND revoked_at IS NULL AND (email = '' OR accepted_at IS NULL)", invitationID, workspaceID).
 		Update("revoked_at", gorm.Expr("NOW()"))
 	if res.Error != nil {
 		return res.Error
@@ -404,11 +404,17 @@ func (r *GormRepository) AcceptInvitation(ctx context.Context, plainToken, userI
 		if err != nil {
 			return err
 		}
-		if inv.RevokedAt != nil || inv.AcceptedAt != nil || time.Now().UTC().After(inv.ExpiresAt) {
+		if inv.RevokedAt != nil || time.Now().UTC().After(inv.ExpiresAt) {
 			return ErrInvitationInvalid
 		}
-		if inv.Email != "" && !strings.EqualFold(inv.Email, strings.TrimSpace(userEmail)) {
-			return ErrForbidden
+		// Targeted email invitations remain single-use; open invite links (email == "") stay reusable until expiry or revoke.
+		if inv.Email != "" {
+			if inv.AcceptedAt != nil {
+				return ErrInvitationInvalid
+			}
+			if !strings.EqualFold(inv.Email, strings.TrimSpace(userEmail)) {
+				return ErrForbidden
+			}
 		}
 
 		if err := tx.Clauses(clause.OnConflict{
@@ -422,13 +428,15 @@ func (r *GormRepository) AcceptInvitation(ctx context.Context, plainToken, userI
 			return err
 		}
 
-		if err := tx.Model(&invitationRow{}).
-			Where("id = ?", inv.ID).
-			Updates(map[string]any{
-				"accepted_at": gorm.Expr("NOW()"),
-				"accepted_by": userID,
-			}).Error; err != nil {
-			return err
+		if inv.Email != "" {
+			if err := tx.Model(&invitationRow{}).
+				Where("id = ?", inv.ID).
+				Updates(map[string]any{
+					"accepted_at": gorm.Expr("NOW()"),
+					"accepted_by": userID,
+				}).Error; err != nil {
+				return err
+			}
 		}
 		workspaceID = inv.WorkspaceID
 		return nil
