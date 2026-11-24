@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -13,17 +12,11 @@ import (
 )
 
 type Handler struct {
-	repo           Repository
-	onMemberJoined func(ctx context.Context, workspaceID, userID, userEmail string)
+	repo Repository
 }
 
 func NewHandler(repo Repository) *Handler {
 	return &Handler{repo: repo}
-}
-
-// NewHandlerWithHook configures a callback invoked best-effort after a member accepts an invitation.
-func NewHandlerWithHook(repo Repository, onMemberJoined func(ctx context.Context, workspaceID, userID, userEmail string)) *Handler {
-	return &Handler{repo: repo, onMemberJoined: onMemberJoined}
 }
 
 func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
@@ -251,9 +244,6 @@ func (h *Handler) acceptInvitation(c *gin.Context) {
 			httputil.InternalError(c, "failed to accept invitation")
 		}
 		return
-	}
-	if h.onMemberJoined != nil {
-		h.onMemberJoined(c.Request.Context(), ws.ID, auth.UserID(c), auth.UserEmail(c))
 	}
 	httputil.JSON(c, http.StatusOK, ws)
 }
