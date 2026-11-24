@@ -15,7 +15,7 @@ Terakhir diperbarui: 2026-11-22 · Penanggung jawab: Art · Acuan produk/teknis:
 ---
 
 ## Sedang Dikerjakan (In Progress)
-- Integrasi E2E `coora-frontend` (Anggra) menggunakan [HANDOFF.md](HANDOFF.md) & konfirmasi domain Vercel final untuk `CORS_ALLOWED_ORIGINS` serta `GOOGLE_LOGIN_SUCCESS_REDIRECT`.
+- Integrasi E2E `coora-frontend` (`https://coora-workspace.vercel.app` tanpa `COORA_DEMO=true`) menggunakan [HANDOFF.md](HANDOFF.md); CORS origin Vercel & `ALLOW_PASSWORD_AUTH=true` sementara untuk testing sudah aktif di Azure VM (nantinya kembali ke Google-only `ALLOW_PASSWORD_AUTH=false`).
 
 ---
 
