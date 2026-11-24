@@ -1,11 +1,11 @@
 # HANDOFF.md — Panduan Integrasi Frontend (`coora-frontend` / Flutter Web)
 
-Tanggal: **2026-11-24** · Backend Branch: `main` · Status: **LIVE Stateful Server + Vercel CORS Ready (`https://coora-workspace.vercel.app`)**
+Tanggal: **2026-11-24** · Backend Branch: `main` · Status: **LIVE Stateful Server (`https://www.coora.tech` / `https://coora.tech` + `https://coora-workspace.vercel.app`)**
 
 Dokumen ini adalah panduan cepat khusus untuk **Anggra (`coora-frontend`)**. Referensi payload lengkap ada di [ENDPOINT.md](ENDPOINT.md) dan spesifikasi mesin di [api/openapi.yaml](api/openapi.yaml).
 
-> **Siap untuk Integrasi Produksi (`coora-workspace.vercel.app`)**:  
-> Server VM `https://20-205-4-142.sslip.io` sudah mengizinkan origin `https://coora-workspace.vercel.app` (CORS aktif), redirect OAuth Google sudah diarahkan ke `https://coora-workspace.vercel.app/`, dan mode login username+sandi (`ALLOW_PASSWORD_AUTH=true`) **sementara diaktifkan** untuk user testing. Silakan build & deploy ulang Vercel **tanpa `--dart-define=COORA_DEMO=true`** agar langsung terhubung ke backend live.
+> **Status Produksi Aktif (`https://www.coora.tech`)**:  
+> Server VM `https://20-205-4-142.sslip.io` sudah mengizinkan origin `https://coora.tech`, `https://www.coora.tech`, dan `https://coora-workspace.vercel.app`, dengan redirect OAuth Google ke `https://coora.tech/`. Undangan link terbuka (`email == ""`) kini bersifat multi-use selama masa berlaku `expires_at` (tidak mati setelah 1 anggota masuk), dan izin Google Drive file baru memakai `type: "anyone"` agar tetap bisa diedit langsung di dalam `iframe` 1-tab Coora.
 
 ---
 
@@ -17,13 +17,12 @@ Dokumen ini adalah panduan cepat khusus untuk **Anggra (`coora-frontend`)**. Ref
   Authorization: Bearer <access_token>
   ```
 - **Format Timestamp**: Semua waktu dikirim & diharapkan dalam **ISO 8601 UTC** (mis. `2026-11-22T08:15:00Z`). Konversi ke zona waktu lokal pengguna di UI Flutter.
-- **CORS & Redirect Aktif**: `https://coora-workspace.vercel.app` (+ `http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000` untuk lokal), dengan redirect sukses Google Drive/Login ke `https://coora-workspace.vercel.app/`.
+- **CORS & Redirect Aktif**: `https://coora.tech`, `https://www.coora.tech`, `https://coora-workspace.vercel.app` (+ `http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000` untuk lokal), dengan redirect sukses Google Login ke `https://coora.tech/auth/callback` dan Google Drive connect ke `https://coora.tech/`.
 
 ---
 
-## 2. Alur Masuk: Testing Sementara (`ALLOW_PASSWORD_AUTH=true`) → Final Google-Only (`F-01`)
-- **Mode Testing Aktif Sekarang (`ALLOW_PASSWORD_AUTH=true`, sementara)**: `POST /api/v1/auth/register` dan `POST /api/v1/auth/login` dibuka sementara di VM agar form **username + sandi** (`<username>@coora.invalid`) di `coora-frontend` saat ini dapat langsung dipakai user testing.
-- **Target Produksi Final (`ALLOW_PASSWORD_AUTH=false`)**: Setelah fase testing selesai, server akan dikembalikan ke **Google-only** (`ALLOW_PASSWORD_AUTH=false`, di mana `/auth/register` dan `/auth/login` membalas `403 auth_method_disabled`) untuk memakai alur Google Sign-In di bawah:
+## 2. Alur Masuk: Google-Only (`F-01`)
+- **Mode Produksi Aktif (`ALLOW_PASSWORD_AUTH=false`)**: Login/registrasi memakai akun Google (`/api/v1/auth/register` dan `/api/v1/auth/login` dinonaktifkan dengan `403 auth_method_disabled`). Gunakan alur Google Sign-In di bawah:
 
 Pilih salah satu dari 2 cara login di Flutter Web:
 1. **OAuth Redirect Browser (Paling mudah di Flutter Web, tanpa perlu setup GIS plugin):**
@@ -70,14 +69,17 @@ Pilih salah satu dari 2 cara login di Flutter Web:
 ---
 
 ## 4. Aturan Teknis Penting Saat Integrasi
-1. **Google Docs/Sheets/Slides Embed (`F-20`) — Update Header Vercel & Penanganan Iframe (2026-11-24)**:
-   - **Wajib ubah `web/vercel.json` di `coora-frontend`**: Jangan memasang `Cross-Origin-Embedder-Policy: credentialless` (saat ini baris 31) dan `Cross-Origin-Opener-Policy: same-origin` (baris 30).
-     - Di **Firefox**, `COEP: credentialless` langsung memblokir `<iframe>` Google Docs dengan `NS_ERROR_DOM_COEP_FAILED`.
-     - Di **Chromium**, `COEP: credentialless` memaksa `<iframe>` memuat tanpa cookie sesi Google, sehingga file yang butuh sesi login (mis. hasil `POST /google/files/link` dengan `shared_anyone: false` atau redirect akun Google) dialihkan ke `accounts.google.com` (`X-Frame-Options: DENY`) dan tampil **"refused to connect"** di dalam iframe.
-     - **Fix**: Hapus header `Cross-Origin-Embedder-Policy` (atau set ke `unsafe-none`) dan hapus/ubah `Cross-Origin-Opener-Policy` (mis. hapus keduanya atau `same-origin-allow-popups`), lalu redeploy Vercel. Tanpa COOP/COEP (`crossOriginIsolated=false`), build `flutter build web --wasm` (`skwasm`) tetap berjalan normal via fallback single-threaded Wasm.
-   - Render `embed_url` (`/edit`) di `iframe` Flutter Web (`HtmlElementView`, tanpa `sandbox` yang membuang `allow-same-origin`).
-   - Karena browser non-Chrome/mode Incognito (serta tautan eksternal dengan `shared_anyone: false`) dapat memblokir cookie Google di `iframe`, **selalu tampilkan** tombol fallback *"Buka di Google"* memakai `web_view_url` serta opsi pratinjau read-only `preview_url` (`/preview`). Bila `POST /workspaces/:id/google/files` mengembalikan `share_error` tidak kosong, tampilkan info agar user memastikan izin Drive/buka di tab baru.
-   - Jika `POST /workspaces/:id/google/files` membalas `409 google_not_connected`, arahkan user menjalankan alur `F-06` (`GET /api/v1/google/oauth/url`) di tab baru.
+1. **Google Docs/Sheets/Slides Embed (`F-20`) — Keep-Alive DOM Iframe 1-Tab (Update 2026-11-24)**:
+   - **Header Vercel (`web/vercel.json`)**: Penghapusan `Cross-Origin-Embedder-Policy: credentialless` dan `Cross-Origin-Opener-Policy: same-origin` sudah terverifikasi live di `https://www.coora.tech/`. Pastikan keduanya tetap **tidak** dipasang lagi agar `iframe` Google Docs tidak terblokir di Firefox (`NS_ERROR_DOM_COEP_FAILED`) maupun Chromium (`refused to connect`). *(Build `--wasm` / `skwasm` tetap aman via fallback single-threaded Wasm.)*
+   - **Bug yang wajib diperbaiki di FE (`lib/features/files/files_page.dart` & `lib/app/router.dart`) — Jangan Destroy/Recreate `<iframe>` saat pindah file atau pindah tab workspace**:
+     - Saat ini `files_page.dart` hanya me-render 1 `_Embed(key: ValueKey('${f.id}-$_preview'))` aktif, sehingga tiap kali user pindah dari File A → File B → File A (atau pindah ke `/w/:id/chat` lalu balik ke `/w/:id/file` di `ShellRoute`), Flutter menghancurkan elemen `<iframe>` lama dan membuat `<iframe>` baru dari nol.
+     - Akibatnya, sesi Google Docs lama belum langsung timeout di server Google dan `<iframe>` baru memunculkan **pengunjung "Anonim" tambahan tiap kali ganti file/tab** (makin sering pindah, makin banyak Anonim menumpuk), sekaligus menghapus state/sesi `Sign in` di iframe tersebut.
+     - **Fix yang diharapkan (sesuai filosofi Coora 1 aplikasi / 1 tab tanpa buka tab baru, dan temuan `FINDINGS.md` §5)**:
+       1. Di `files_page.dart`: simpan daftar file yang sudah dibuka pada sesi workspace lalu render memakai **`IndexedStack` / `Stack` + `Offstage`** (key per `fileId + previewMode`) agar DOM `<iframe>` file yang sudah dibuka tetap hidup di background, tidak reload ulang, dan tidak memicu Anonim baru.
+       2. Di `router.dart` / `WorkspaceFrame`: jika memungkinkan, pertahankan state/DOM `FilesPage` (atau `StatefulShellRoute` / `Offstage` untuk route `file` dalam workspace aktif) saat user bolak-balik antara Chat/Tugas/Kalender/File sehingga `<iframe>` dokumen tidak hancur setiap pindah menu workspace.
+   - **Mode Default & OAuth**:
+     - Tetap render `embed_url` (`/edit`) secara default di `iframe` Flutter Web (`HtmlElementView`, tanpa `sandbox` yang membuang `allow-same-origin`) agar kolaborasi edit berjalan penuh di dalam 1 tab Coora (backend menjaga izin Drive `type: "anyone"` untuk kebutuhan embed ini). Tetap sediakan toggle `preview_url` (`Baca saja`) dan tombol fallback `web_view_url` (`Buka di Google`).
+     - Jika `POST /workspaces/:id/google/files` membalas `409 google_not_connected`, arahkan user menjalankan alur `F-06` (`GET /api/v1/google/oauth/url`) di tab baru.
 2. **WebSocket Keepalive & Reconnect**:
    - Kirim teks `"ping"` tiap ~25–30 detik (server membalas `{"type":"pong"}`).
    - Ketika koneksi WS sempat putus lalu tersambung lagi, **selalu re-fetch** REST endpoint aktif (`tasks`, `messages`, `schedules`, `home`) karena event yang lewat saat offline tidak di-replay oleh hub.
