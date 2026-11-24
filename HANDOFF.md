@@ -1,8 +1,11 @@
 # HANDOFF.md — Panduan Integrasi Frontend (`coora-frontend` / Flutter Web)
 
-Tanggal: **2026-11-22** · Backend Branch: `main` · Status: **LIVE Stateful Server (REST + WebSocket + LiveKit Signer)**
+Tanggal: **2026-11-24** · Backend Branch: `main` · Status: **LIVE Stateful Server + Vercel CORS Ready (`https://coora-workspace.vercel.app`)**
 
 Dokumen ini adalah panduan cepat khusus untuk **Anggra (`coora-frontend`)**. Referensi payload lengkap ada di [ENDPOINT.md](ENDPOINT.md) dan spesifikasi mesin di [api/openapi.yaml](api/openapi.yaml).
+
+> **Siap untuk Integrasi Produksi (`coora-workspace.vercel.app`)**:  
+> Server VM `https://20-205-4-142.sslip.io` sudah mengizinkan origin `https://coora-workspace.vercel.app` (CORS aktif), redirect OAuth Google sudah diarahkan ke `https://coora-workspace.vercel.app/`, dan mode login username+sandi (`ALLOW_PASSWORD_AUTH=true`) **sementara diaktifkan** untuk user testing. Silakan build & deploy ulang Vercel **tanpa `--dart-define=COORA_DEMO=true`** agar langsung terhubung ke backend live.
 
 ---
 
@@ -14,12 +17,13 @@ Dokumen ini adalah panduan cepat khusus untuk **Anggra (`coora-frontend`)**. Ref
   Authorization: Bearer <access_token>
   ```
 - **Format Timestamp**: Semua waktu dikirim & diharapkan dalam **ISO 8601 UTC** (mis. `2026-11-22T08:15:00Z`). Konversi ke zona waktu lokal pengguna di UI Flutter.
-- **Catatan CORS & Redirect**: Backend saat ini mengizinkan `http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000`, dan placeholder `https://coora.vercel.app`. **Beritahu Art/Andika segera** setelah URL Vercel final frontend diputuskan agar ditambahkan ke `CORS_ALLOWED_ORIGINS`, `GOOGLE_LOGIN_SUCCESS_REDIRECT`, dan Google Cloud Console.
+- **CORS & Redirect Aktif**: `https://coora-workspace.vercel.app` (+ `http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000` untuk lokal), dengan redirect sukses Google Drive/Login ke `https://coora-workspace.vercel.app/`.
 
 ---
 
-## 2. Alur Masuk Google-Only (`F-01`)
-Login email/password & OTP **dinonaktifkan** (`ALLOW_PASSWORD_AUTH=false`; memanggil `/auth/register` atau `/auth/login` akan mengembalikan `403 auth_method_disabled`).
+## 2. Alur Masuk: Testing Sementara (`ALLOW_PASSWORD_AUTH=true`) → Final Google-Only (`F-01`)
+- **Mode Testing Aktif Sekarang (`ALLOW_PASSWORD_AUTH=true`, sementara)**: `POST /api/v1/auth/register` dan `POST /api/v1/auth/login` dibuka sementara di VM agar form **username + sandi** (`<username>@coora.invalid`) di `coora-frontend` saat ini dapat langsung dipakai user testing.
+- **Target Produksi Final (`ALLOW_PASSWORD_AUTH=false`)**: Setelah fase testing selesai, server akan dikembalikan ke **Google-only** (`ALLOW_PASSWORD_AUTH=false`, di mana `/auth/register` dan `/auth/login` membalas `403 auth_method_disabled`) untuk memakai alur Google Sign-In di bawah:
 
 Pilih salah satu dari 2 cara login di Flutter Web:
 1. **OAuth Redirect Browser (Paling mudah di Flutter Web, tanpa perlu setup GIS plugin):**
