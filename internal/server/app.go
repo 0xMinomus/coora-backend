@@ -46,17 +46,7 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 	authHandler := auth.NewHandler(authSvc)
 
 	wsRepo := workspace.NewGormRepository(gdb)
-	googleRepo := google.NewGormRepository(gdb)
-	googleSvc := google.NewService(google.ServiceConfig{
-		ClientID:     cfg.GoogleClientID,
-		ClientSecret: cfg.GoogleClientSecret,
-		RedirectURL:  cfg.GoogleRedirectURL,
-		StateSecret:  []byte(cfg.JWTSecret),
-		TokenEncKey:  cfg.TokenEncryptionKey,
-	}, googleRepo)
-	wsHandler := workspace.NewHandlerWithHook(wsRepo, func(ctx context.Context, workspaceID, userID, userEmail string) {
-		googleSvc.ShareWorkspaceFilesWithMember(ctx, workspaceID, userID, userEmail)
-	})
+	wsHandler := workspace.NewHandler(wsRepo)
 
 	hub := realtime.NewHub()
 	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
@@ -82,6 +72,14 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 	homeRepo := home.NewGormRepository(gdb)
 	homeHandler := home.NewHandler(homeRepo)
 
+	googleRepo := google.NewGormRepository(gdb)
+	googleSvc := google.NewService(google.ServiceConfig{
+		ClientID:     cfg.GoogleClientID,
+		ClientSecret: cfg.GoogleClientSecret,
+		RedirectURL:  cfg.GoogleRedirectURL,
+		StateSecret:  []byte(cfg.JWTSecret),
+		TokenEncKey:  cfg.TokenEncryptionKey,
+	}, googleRepo)
 	googleHandler := google.NewHandler(googleSvc, hub, cfg.GoogleOAuthSuccessTarget)
 
 	router := NewRouter(Deps{

@@ -67,13 +67,6 @@ type FileLink struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// MemberShareTarget holds candidate Google emails for sharing Drive files per workspace member.
-type MemberShareTarget struct {
-	UserID      string `gorm:"column:user_id"`
-	UserEmail   string `gorm:"column:user_email"`
-	GoogleEmail string `gorm:"column:google_email"`
-}
-
 var (
 	docURLPattern   = regexp.MustCompile(`docs\.google\.com/document/d/([a-zA-Z0-9_-]+)`)
 	sheetURLPattern = regexp.MustCompile(`docs\.google\.com/spreadsheets/d/([a-zA-Z0-9_-]+)`)
