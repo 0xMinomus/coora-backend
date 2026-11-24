@@ -70,9 +70,13 @@ Pilih salah satu dari 2 cara login di Flutter Web:
 ---
 
 ## 4. Aturan Teknis Penting Saat Integrasi
-1. **Google Docs/Sheets/Slides Embed (`F-20`)**:
-   - Render `embed_url` (`/edit`) di `iframe` Flutter Web (`HtmlElementView`).
-   - Karena browser non-Chrome/mode Incognito dapat memblokir cookie Google di `iframe`, **selalu tampilkan** tombol fallback *"Buka di Google"* memakai `web_view_url` serta opsi pratinjau read-only `preview_url`.
+1. **Google Docs/Sheets/Slides Embed (`F-20`) — Update Header Vercel & Penanganan Iframe (2026-11-24)**:
+   - **Wajib ubah `web/vercel.json` di `coora-frontend`**: Jangan memasang `Cross-Origin-Embedder-Policy: credentialless` (saat ini baris 31) dan `Cross-Origin-Opener-Policy: same-origin` (baris 30).
+     - Di **Firefox**, `COEP: credentialless` langsung memblokir `<iframe>` Google Docs dengan `NS_ERROR_DOM_COEP_FAILED`.
+     - Di **Chromium**, `COEP: credentialless` memaksa `<iframe>` memuat tanpa cookie sesi Google, sehingga file yang butuh sesi login (mis. hasil `POST /google/files/link` dengan `shared_anyone: false` atau redirect akun Google) dialihkan ke `accounts.google.com` (`X-Frame-Options: DENY`) dan tampil **"refused to connect"** di dalam iframe.
+     - **Fix**: Hapus header `Cross-Origin-Embedder-Policy` (atau set ke `unsafe-none`) dan hapus/ubah `Cross-Origin-Opener-Policy` (mis. hapus keduanya atau `same-origin-allow-popups`), lalu redeploy Vercel. Tanpa COOP/COEP (`crossOriginIsolated=false`), build `flutter build web --wasm` (`skwasm`) tetap berjalan normal via fallback single-threaded Wasm.
+   - Render `embed_url` (`/edit`) di `iframe` Flutter Web (`HtmlElementView`, tanpa `sandbox` yang membuang `allow-same-origin`).
+   - Karena browser non-Chrome/mode Incognito (serta tautan eksternal dengan `shared_anyone: false`) dapat memblokir cookie Google di `iframe`, **selalu tampilkan** tombol fallback *"Buka di Google"* memakai `web_view_url` serta opsi pratinjau read-only `preview_url` (`/preview`). Bila `POST /workspaces/:id/google/files` mengembalikan `share_error` tidak kosong, tampilkan info agar user memastikan izin Drive/buka di tab baru.
    - Jika `POST /workspaces/:id/google/files` membalas `409 google_not_connected`, arahkan user menjalankan alur `F-06` (`GET /api/v1/google/oauth/url`) di tab baru.
 2. **WebSocket Keepalive & Reconnect**:
    - Kirim teks `"ping"` tiap ~25–30 detik (server membalas `{"type":"pong"}`).
