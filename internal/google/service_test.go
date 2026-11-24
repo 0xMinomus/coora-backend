@@ -12,13 +12,17 @@ import (
 )
 
 type memGoogleRepo struct {
-	mu    sync.Mutex
-	conns map[string]OAuthConnection
-	links []FileLink
+	mu      sync.Mutex
+	conns   map[string]OAuthConnection
+	links   []FileLink
+	members map[string][]MemberShareTarget
 }
 
 func newMemGoogleRepo() *memGoogleRepo {
-	return &memGoogleRepo{conns: make(map[string]OAuthConnection)}
+	return &memGoogleRepo{
+		conns:   make(map[string]OAuthConnection),
+		members: make(map[string][]MemberShareTarget),
+	}
 }
 
 func (m *memGoogleRepo) UpsertOAuthConnection(_ context.Context, conn OAuthConnection) error {
@@ -67,6 +71,25 @@ func (m *memGoogleRepo) ListFileLinks(_ context.Context, workspaceID string) ([]
 
 func (m *memGoogleRepo) DeleteFileLink(_ context.Context, _, _ string) error { return nil }
 
+func (m *memGoogleRepo) ListWorkspaceMemberEmails(_ context.Context, workspaceID string) ([]MemberShareTarget, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]MemberShareTarget(nil), m.members[workspaceID]...), nil
+}
+
+func (m *memGoogleRepo) GetUserShareEmails(_ context.Context, userID string) (MemberShareTarget, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, list := range m.members {
+		for _, item := range list {
+			if item.UserID == userID {
+				return item, nil
+			}
+		}
+	}
+	return MemberShareTarget{UserID: userID}, nil
+}
+
 func TestParseGoogleFileRef(t *testing.T) {
 	id, kind, err := ParseGoogleFileRef("https://docs.google.com/document/d/195j9eDD3ccgjQRttHhJPymLJUCOUjs-jmwTrekvdjFE/edit", "")
 	if err != nil || id != "195j9eDD3ccgjQRttHhJPymLJUCOUjs-jmwTrekvdjFE" || kind != "doc" {
@@ -94,6 +117,8 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 		t.Fatalf("decrypt mismatch: %q %v", dec, err)
 	}
 
+	var sharedPayloads []map[string]any
+	var sharedQueries []string
 	mockGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/token":
@@ -110,7 +135,11 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 				"webViewLink": "https://docs.google.com/document/d/doc-abc-123456/edit",
 			})
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/drive/v3/files/doc-abc-123456/permissions"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "anyoneWithLink"})
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sharedPayloads = append(sharedPayloads, body)
+			sharedQueries = append(sharedQueries, r.URL.RawQuery)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "userPerm"})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -118,6 +147,11 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 	defer mockGoogle.Close()
 
 	repo := newMemGoogleRepo()
+	repo.members["ws-1"] = []MemberShareTarget{
+		{UserID: "user-1", UserEmail: "owner@gmail.com"},
+		{UserID: "user-2", UserEmail: "teammate@gmail.com"},
+		{UserID: "user-3", UserEmail: "localuser@coora.invalid"},
+	}
 	svc := NewService(ServiceConfig{
 		ClientID:     "client-id",
 		ClientSecret: "client-secret",
@@ -150,7 +184,23 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspaceFile failed: %v", err)
 	}
-	if link.GoogleFileID != "doc-abc-123456" || !link.SharedAnyone || link.FileType != "doc" {
+	if link.GoogleFileID != "doc-abc-123456" || link.SharedAnyone || link.FileType != "doc" {
 		t.Fatalf("unexpected file link: %+v", link)
+	}
+	if len(sharedPayloads) != 1 {
+		t.Fatalf("expected 1 member share call (excluding creator & @coora.invalid), got %d: %+v", len(sharedPayloads), sharedPayloads)
+	}
+	if sharedPayloads[0]["type"] != "user" || sharedPayloads[0]["role"] != "writer" || sharedPayloads[0]["emailAddress"] != "teammate@gmail.com" {
+		t.Fatalf("unexpected permission payload: %+v", sharedPayloads[0])
+	}
+	if !strings.Contains(sharedQueries[0], "sendNotificationEmail=false") {
+		t.Fatalf("expected sendNotificationEmail=false query, got %q", sharedQueries[0])
+	}
+
+	// Newly joined member receives Drive user access to existing workspace files
+	repo.members["ws-1"] = append(repo.members["ws-1"], MemberShareTarget{UserID: "user-4", UserEmail: "newcomer@gmail.com"})
+	svc.ShareWorkspaceFilesWithMember(context.Background(), "ws-1", "user-4", "newcomer@gmail.com")
+	if len(sharedPayloads) != 2 || sharedPayloads[1]["emailAddress"] != "newcomer@gmail.com" || sharedPayloads[1]["type"] != "user" {
+		t.Fatalf("expected newcomer share call, got %+v", sharedPayloads)
 	}
 }

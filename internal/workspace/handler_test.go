@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -202,16 +203,26 @@ func (m *memWSRepo) PreviewInvitation(_ context.Context, plainToken string) (Inv
 	}, nil
 }
 
-func (m *memWSRepo) AcceptInvitation(_ context.Context, plainToken, userID, _ string) (Workspace, error) {
+func (m *memWSRepo) AcceptInvitation(_ context.Context, plainToken, userID, userEmail string) (Workspace, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ci, ok := m.invites[plainToken]
-	if !ok || ci.Invitation.AcceptedAt != nil {
+	if !ok || ci.Invitation.RevokedAt != nil || time.Now().UTC().After(ci.Invitation.ExpiresAt) {
 		return Workspace{}, ErrInvitationInvalid
 	}
+	if ci.Invitation.Email != "" {
+		if ci.Invitation.AcceptedAt != nil {
+			return Workspace{}, ErrInvitationInvalid
+		}
+		if !strings.EqualFold(ci.Invitation.Email, strings.TrimSpace(userEmail)) {
+			return Workspace{}, ErrForbidden
+		}
+	}
 	now := time.Now().UTC()
-	ci.Invitation.AcceptedAt = &now
-	m.invites[plainToken] = ci
+	if ci.Invitation.Email != "" {
+		ci.Invitation.AcceptedAt = &now
+		m.invites[plainToken] = ci
+	}
 	m.members[ci.Invitation.WorkspaceID][userID] = Member{WorkspaceID: ci.Invitation.WorkspaceID, UserID: userID, Role: ci.Invitation.Role, JoinedAt: now}
 	ws := m.spaces[ci.Invitation.WorkspaceID]
 	ws.Role = ci.Invitation.Role
@@ -223,7 +234,8 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 	repo := newMemWSRepo()
 	h := NewHandler(repo)
 
-	actorID := uuid.NewString()
+	ownerID := uuid.NewString()
+	actorID := ownerID
 	actorEmail := "owner@example.com"
 
 	r := gin.New()
@@ -313,9 +325,58 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 		t.Fatalf("expected 200 accept invitation, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// 5b. Public invitation preview after accept (F-09) -> accepted (valid=false)
+	// 5b. Open invitation link (no email) remains valid & reusable for other members!
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/invitations/preview?token="+invResp.Data.Token, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 post-accept preview for open invite, got %d", w.Code)
+	}
+	var openPrev struct {
+		Data InvitationPreview `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &openPrev)
+	if !openPrev.Data.Valid || openPrev.Data.Status != "valid" {
+		t.Fatalf("expected open invite to stay valid after first use, got %+v", openPrev.Data)
+	}
+
+	// Second user accepts the exact same open invitation link -> 200
+	actorID = uuid.NewString()
+	actorEmail = "member2@example.com"
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/invitations/accept", bytes.NewBufferString(`{"token":"`+invResp.Data.Token+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected second member to accept reusable invite link, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 5c. Email-targeted invitation remains single-use -> preview becomes accepted (valid=false)
+	actorID = ownerID
+	actorEmail = "owner@example.com"
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/invitations", bytes.NewBufferString(`{"email":"single@example.com","role":"member"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 targeted invite, got %d: %s", w.Code, w.Body.String())
+	}
+	var singleInv struct {
+		Data CreatedInvitation `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &singleInv)
+
+	actorID = uuid.NewString()
+	actorEmail = "single@example.com"
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/invitations/accept", bytes.NewBufferString(`{"token":"`+singleInv.Data.Token+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 accepting targeted invite, got %d: %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/invitations/preview?token="+singleInv.Data.Token, nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 post-accept preview, got %d", w.Code)
 	}
@@ -324,7 +385,7 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &usedPrev)
 	if usedPrev.Data.Valid || usedPrev.Data.Status != "accepted" {
-		t.Fatalf("expected accepted/invalid preview, got %+v", usedPrev.Data)
+		t.Fatalf("expected accepted/invalid preview for email-targeted invite, got %+v", usedPrev.Data)
 	}
 	past := time.Now().UTC().Add(-time.Minute)
 	future := time.Now().UTC().Add(time.Minute)

@@ -173,7 +173,7 @@ func (s *Service) CreateWorkspaceFile(ctx context.Context, workspaceID, userID, 
 		shareRole = "writer"
 	}
 
-	token, err := s.validAccessToken(ctx, userID)
+	token, conn, err := s.validAccessTokenWithConn(ctx, userID)
 	if err != nil {
 		return FileLink{}, err
 	}
@@ -194,11 +194,15 @@ func (s *Service) CreateWorkspaceFile(ctx context.Context, workspaceID, userID, 
 		return FileLink{}, errors.New("google files.create response missing id")
 	}
 
-	// Note from FINDINGS.md §9.3: do NOT send sendNotificationEmail for type=anyone.
-	_, shareErr := s.googleJSON(ctx, token, http.MethodPost,
-		s.cfg.APIBaseURL+"/drive/v3/files/"+url.PathEscape(created.ID)+"/permissions",
-		map[string]any{"type": "anyone", "role": shareRole},
-	)
+	// Share strictly per workspace member email (type=user) instead of type=anyone so Docs identifies users by Google account and avoids "Anonymous" editors.
+	var shareErr error
+	targets, listErr := s.repo.ListWorkspaceMemberEmails(ctx, workspaceID)
+	if listErr != nil {
+		shareErr = listErr
+	} else {
+		emails := collectShareEmails(targets, userID, conn.GoogleEmail)
+		shareErr = s.shareFileWithEmails(ctx, token, created.ID, shareRole, emails)
+	}
 
 	editURL := kind.EditBase + created.ID + "/edit"
 	viewURL := created.WebViewLink
@@ -214,7 +218,7 @@ func (s *Service) CreateWorkspaceFile(ctx context.Context, workspaceID, userID, 
 		MimeType:     kind.Mime,
 		WebViewURL:   viewURL,
 		EmbedURL:     editURL,
-		SharedAnyone: shareErr == nil,
+		SharedAnyone: false,
 	}
 	if shareErr != nil {
 		link.ShareError = shareErr.Error()
@@ -232,7 +236,7 @@ func (s *Service) LinkExistingFile(ctx context.Context, workspaceID, userID, url
 	if strings.TrimSpace(title) == "" {
 		title = "Google " + strings.ToUpper(inferredType[:1]) + inferredType[1:]
 	}
-	return s.repo.UpsertFileLink(ctx, FileLink{
+	saved, err := s.repo.UpsertFileLink(ctx, FileLink{
 		WorkspaceID:  workspaceID,
 		OwnerUserID:  userID,
 		GoogleFileID: fileID,
@@ -243,6 +247,47 @@ func (s *Service) LinkExistingFile(ctx context.Context, workspaceID, userID, url
 		EmbedURL:     editURL,
 		SharedAnyone: false,
 	})
+	if err != nil {
+		return FileLink{}, err
+	}
+	if token, conn, err := s.validAccessTokenWithConn(ctx, userID); err == nil {
+		if targets, listErr := s.repo.ListWorkspaceMemberEmails(ctx, workspaceID); listErr == nil {
+			_ = s.shareFileWithEmails(ctx, token, fileID, "writer", collectShareEmails(targets, userID, conn.GoogleEmail))
+		}
+	}
+	return saved, nil
+}
+
+// ShareWorkspaceFilesWithMember grants best-effort per-user Google Drive editor access to existing workspace files for a newly joined member.
+func (s *Service) ShareWorkspaceFilesWithMember(ctx context.Context, workspaceID, memberUserID, memberEmail string) {
+	if !s.Configured() {
+		return
+	}
+	links, err := s.repo.ListFileLinks(ctx, workspaceID)
+	if err != nil || len(links) == 0 {
+		return
+	}
+	target, err := s.repo.GetUserShareEmails(ctx, memberUserID)
+	if err != nil {
+		target = MemberShareTarget{UserID: memberUserID, UserEmail: memberEmail}
+	} else if target.UserEmail == "" {
+		target.UserEmail = memberEmail
+	}
+	emails := collectShareEmails([]MemberShareTarget{target}, "", "")
+	if len(emails) == 0 {
+		return
+	}
+	for _, link := range links {
+		if link.OwnerUserID == "" || link.OwnerUserID == memberUserID {
+			continue
+		}
+		token, conn, err := s.validAccessTokenWithConn(ctx, link.OwnerUserID)
+		if err != nil {
+			continue
+		}
+		filtered := collectShareEmails([]MemberShareTarget{target}, link.OwnerUserID, conn.GoogleEmail)
+		_ = s.shareFileWithEmails(ctx, token, link.GoogleFileID, "writer", filtered)
+	}
 }
 
 func (s *Service) ListFiles(ctx context.Context, workspaceID string) ([]FileLink, error) {
@@ -254,21 +299,26 @@ func (s *Service) DeleteFileLink(ctx context.Context, workspaceID, linkID string
 }
 
 func (s *Service) validAccessToken(ctx context.Context, userID string) (string, error) {
+	tok, _, err := s.validAccessTokenWithConn(ctx, userID)
+	return tok, err
+}
+
+func (s *Service) validAccessTokenWithConn(ctx context.Context, userID string) (string, OAuthConnection, error) {
 	conn, err := s.repo.GetOAuthConnection(ctx, userID)
 	if err != nil {
-		return "", err
+		return "", OAuthConnection{}, err
 	}
 	if conn.GrantedScope != "" && !strings.Contains(conn.GrantedScope, DriveFileScope) {
-		return "", ErrInsufficientScope
+		return "", conn, ErrInsufficientScope
 	}
 	if conn.AccessTokenEnc != "" && conn.TokenExpiry != nil && time.Now().UTC().Before(conn.TokenExpiry.Add(-60*time.Second)) {
 		if access, err := decryptToken(s.cfg.TokenEncKey, conn.AccessTokenEnc); err == nil && access != "" {
-			return access, nil
+			return access, conn, nil
 		}
 	}
 	refresh, err := decryptToken(s.cfg.TokenEncKey, conn.RefreshTokenEnc)
 	if err != nil || refresh == "" {
-		return "", ErrNotConnected
+		return "", conn, ErrNotConnected
 	}
 
 	var out struct {
@@ -281,17 +331,68 @@ func (s *Service) validAccessToken(ctx context.Context, userID string) (string, 
 		"refresh_token": {refresh},
 		"grant_type":    {"refresh_token"},
 	}, &out); err != nil {
-		return "", fmt.Errorf("refresh google token: %w", err)
+		return "", conn, fmt.Errorf("refresh google token: %w", err)
 	}
 	accessEnc, err := encryptToken(s.cfg.TokenEncKey, out.AccessToken)
 	if err != nil {
-		return "", err
+		return "", conn, err
 	}
 	exp := time.Now().UTC().Add(time.Duration(out.ExpiresIn) * time.Second)
 	conn.AccessTokenEnc = accessEnc
 	conn.TokenExpiry = &exp
 	_ = s.repo.UpsertOAuthConnection(ctx, conn)
-	return out.AccessToken, nil
+	return out.AccessToken, conn, nil
+}
+
+func isValidGoogleShareEmail(email string) bool {
+	email = strings.ToLower(strings.TrimSpace(email))
+	return email != "" && strings.Contains(email, "@") && !strings.HasSuffix(email, "@coora.invalid")
+}
+
+func collectShareEmails(targets []MemberShareTarget, excludeUserID, excludeEmail string) []string {
+	seen := make(map[string]struct{}, len(targets)*2)
+	excluded := strings.ToLower(strings.TrimSpace(excludeEmail))
+	if excluded != "" {
+		seen[excluded] = struct{}{}
+	}
+	var out []string
+	for _, t := range targets {
+		if excludeUserID != "" && t.UserID == excludeUserID {
+			continue
+		}
+		for _, candidate := range []string{t.GoogleEmail, t.UserEmail} {
+			clean := strings.TrimSpace(candidate)
+			lower := strings.ToLower(clean)
+			if !isValidGoogleShareEmail(lower) {
+				continue
+			}
+			if _, ok := seen[lower]; ok {
+				continue
+			}
+			seen[lower] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func (s *Service) shareFileWithEmails(ctx context.Context, token, fileID, shareRole string, emails []string) error {
+	var errs []string
+	endpoint := s.cfg.APIBaseURL + "/drive/v3/files/" + url.PathEscape(fileID) + "/permissions?sendNotificationEmail=false"
+	for _, email := range emails {
+		_, err := s.googleJSON(ctx, token, http.MethodPost, endpoint, map[string]any{
+			"type":         "user",
+			"role":         shareRole,
+			"emailAddress": email,
+		})
+		if err != nil {
+			errs = append(errs, email+": "+err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 func (s *Service) postForm(ctx context.Context, endpoint string, form url.Values, out any) error {

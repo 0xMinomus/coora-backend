@@ -17,6 +17,8 @@ type Repository interface {
 	UpsertFileLink(ctx context.Context, link FileLink) (FileLink, error)
 	ListFileLinks(ctx context.Context, workspaceID string) ([]FileLink, error)
 	DeleteFileLink(ctx context.Context, workspaceID, linkID string) error
+	ListWorkspaceMemberEmails(ctx context.Context, workspaceID string) ([]MemberShareTarget, error)
+	GetUserShareEmails(ctx context.Context, userID string) (MemberShareTarget, error)
 }
 
 type oauthConnRow struct {
@@ -194,4 +196,34 @@ func (r *GormRepository) DeleteFileLink(ctx context.Context, workspaceID, linkID
 		return ErrFileNotFound
 	}
 	return nil
+}
+
+func (r *GormRepository) ListWorkspaceMemberEmails(ctx context.Context, workspaceID string) ([]MemberShareTarget, error) {
+	var out []MemberShareTarget
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT
+			wm.user_id,
+			u.email AS user_email,
+			COALESCE(oc.google_email, '') AS google_email
+		FROM workspace_members wm
+		JOIN users u ON u.id = wm.user_id
+		LEFT JOIN oauth_connections oc ON oc.user_id = wm.user_id
+		WHERE wm.workspace_id = ?
+	`, workspaceID).Scan(&out).Error
+	return out, err
+}
+
+func (r *GormRepository) GetUserShareEmails(ctx context.Context, userID string) (MemberShareTarget, error) {
+	var out MemberShareTarget
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT
+			u.id AS user_id,
+			u.email AS user_email,
+			COALESCE(oc.google_email, '') AS google_email
+		FROM users u
+		LEFT JOIN oauth_connections oc ON oc.user_id = u.id
+		WHERE u.id = ?
+		LIMIT 1
+	`, userID).Scan(&out).Error
+	return out, err
 }
