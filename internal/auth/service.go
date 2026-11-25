@@ -122,6 +122,20 @@ func (s *Service) UpdateProfile(ctx context.Context, userID, displayName, avatar
 	return s.repo.UpdateProfile(ctx, userID, displayName, avatarURL)
 }
 
+// DeleteAccount verifies optional confirmation email if supplied and soft-deletes + anonymizes the user account.
+func (s *Service) DeleteAccount(ctx context.Context, userID, confirmEmail string) error {
+	if trimmed := strings.TrimSpace(confirmEmail); trimmed != "" {
+		u, err := s.repo.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(u.Email, trimmed) {
+			return fmt.Errorf("%w: confirmation email does not match your account", ErrValidation)
+		}
+	}
+	return s.repo.DeleteAccount(ctx, userID)
+}
+
 func (s *Service) issueSession(ctx context.Context, u User) (AuthResult, error) {
 	access, exp, err := s.tokens.IssueAccessToken(u)
 	if err != nil {

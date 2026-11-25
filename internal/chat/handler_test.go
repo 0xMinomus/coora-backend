@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"sync"
 	"testing"
 	"time"
@@ -16,8 +18,13 @@ import (
 )
 
 type memChatRepo struct {
-	mu   sync.Mutex
-	msgs []Message
+	mu    sync.Mutex
+	msgs  []Message
+	notes map[string]VoiceNoteAudio
+}
+
+func newMemChatRepo() *memChatRepo {
+	return &memChatRepo{notes: make(map[string]VoiceNoteAudio)}
 }
 
 func (m *memChatRepo) List(_ context.Context, workspaceID, channel string, limit int, _ *time.Time) ([]Message, error) {
@@ -38,20 +45,50 @@ func (m *memChatRepo) List(_ context.Context, workspaceID, channel string, limit
 	return out, nil
 }
 
-func (m *memChatRepo) Create(_ context.Context, workspaceID, channel, senderID, content string, replyToID *string) (Message, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if channel == "" {
-		channel = "general"
-	}
-	msg := Message{
-		ID:          uuid.NewString(),
+func (m *memChatRepo) Create(ctx context.Context, workspaceID, channel, senderID, content string, replyToID *string) (Message, error) {
+	return m.CreateMessage(ctx, CreateInput{
 		WorkspaceID: workspaceID,
 		Channel:     channel,
 		SenderID:    senderID,
+		MessageType: "text",
 		Content:     content,
 		ReplyToID:   replyToID,
+	})
+}
+
+func (m *memChatRepo) CreateMessage(_ context.Context, in CreateInput) (Message, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	channel := in.Channel
+	if channel == "" {
+		channel = "general"
+	}
+	msgType := in.MessageType
+	if msgType == "" {
+		msgType = "text"
+	}
+	msg := Message{
+		ID:          uuid.NewString(),
+		WorkspaceID: in.WorkspaceID,
+		Channel:     channel,
+		SenderID:    in.SenderID,
+		MessageType: msgType,
+		Content:     in.Content,
+		VoiceNoteID: in.VoiceNoteID,
+		ReplyToID:   in.ReplyToID,
 		CreatedAt:   time.Now().UTC(),
+	}
+	if msgType == "voice_note" {
+		if in.VoiceNoteID == nil {
+			return Message{}, ErrVoiceNoteNotFound
+		}
+		note, ok := m.notes[*in.VoiceNoteID]
+		if !ok || note.WorkspaceID != in.WorkspaceID {
+			return Message{}, ErrVoiceNoteNotFound
+		}
+		msg.AudioMIME = note.MimeType
+		msg.AudioDurationMs = note.DurationMs
+		msg.AudioURL = VoiceNoteDownloadURL(in.WorkspaceID, note.ID)
 	}
 	m.msgs = append(m.msgs, msg)
 	return msg, nil
@@ -83,15 +120,81 @@ func (m *memChatRepo) Delete(_ context.Context, workspaceID, messageID, senderID
 				return ErrForbidden
 			}
 			m.msgs = append(m.msgs[:i], m.msgs[i+1:]...)
+			if msg.VoiceNoteID != nil {
+				delete(m.notes, *msg.VoiceNoteID)
+			}
 			return nil
 		}
 	}
 	return ErrMessageNotFound
 }
 
+func (m *memChatRepo) CreateVoiceNote(_ context.Context, workspaceID, uploaderID, mimeType string, durationMs int, data []byte) (VoiceNote, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := uuid.NewString()
+	now := time.Now().UTC()
+	m.notes[id] = VoiceNoteAudio{
+		ID:          id,
+		WorkspaceID: workspaceID,
+		MimeType:    mimeType,
+		DurationMs:  durationMs,
+		SizeBytes:   len(data),
+		Data:        append([]byte(nil), data...),
+		CreatedAt:   now,
+	}
+	return VoiceNote{
+		ID:          id,
+		WorkspaceID: workspaceID,
+		UploaderID:  uploaderID,
+		AudioURL:    VoiceNoteDownloadURL(workspaceID, id),
+		MimeType:    mimeType,
+		DurationMs:  durationMs,
+		SizeBytes:   len(data),
+		CreatedAt:   now,
+	}, nil
+}
+
+func (m *memChatRepo) GetVoiceNote(_ context.Context, workspaceID, voiceNoteID string) (VoiceNoteAudio, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	note, ok := m.notes[voiceNoteID]
+	if !ok || note.WorkspaceID != workspaceID {
+		return VoiceNoteAudio{}, ErrVoiceNoteNotFound
+	}
+	return note, nil
+}
+
+func newAudioMultipart(t *testing.T, fieldName, fileName, contentType string, data []byte, fields map[string]string) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatalf("write field %s: %v", k, err)
+		}
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="`+fieldName+`"; filename="`+fileName+`"`)
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	}
+	fw, err := mw.CreatePart(h)
+	if err != nil {
+		t.Fatalf("create multipart file: %v", err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		t.Fatalf("write file bytes: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	return &buf, mw.FormDataContentType()
+}
+
 func TestChatMessageAuthorOwnershipAndCRUD(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	repo := &memChatRepo{}
+	repo := newMemChatRepo()
 	h := NewHandler(repo, nil)
 	wsID := uuid.NewString()
 	actor := "user-1"
@@ -115,6 +218,9 @@ func TestChatMessageAuthorOwnershipAndCRUD(t *testing.T) {
 		Data Message `json:"data"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &created)
+	if created.Data.MessageType != "text" {
+		t.Fatalf("expected message_type text, got %q", created.Data.MessageType)
+	}
 
 	// Another user cannot edit/delete -> 403
 	actor = "user-2"
@@ -141,5 +247,117 @@ func TestChatMessageAuthorOwnershipAndCRUD(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 delete message, got %d", w.Code)
+	}
+}
+
+func TestChatVoiceNotesUploadSendAndStream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newMemChatRepo()
+	h := NewHandler(repo, nil)
+	tm := auth.NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	wsID := uuid.NewString()
+	actorID := uuid.NewString()
+	accessTok, _, err := tm.IssueAccessToken(auth.User{ID: actorID, Email: "voice@example.com"})
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	r := gin.New()
+	wsGroup := r.Group("/api/v1/workspaces/:workspaceId", auth.RequireAuth(tm))
+	h.RegisterRoutes(wsGroup)
+	audioGroup := r.Group("/api/v1/workspaces/:workspaceId", auth.RequireAuthAllowQuery(tm))
+	h.RegisterAudioRoute(audioGroup)
+
+	// 1. Reject unsupported file MIME -> 400
+	badBuf, badCT := newAudioMultipart(t, "audio", "notes.txt", "text/plain", []byte("hello world"), nil)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/voice-notes", badBuf)
+	req.Header.Set("Content-Type", badCT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for text/plain audio upload, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 2. 2-step upload (audio/webm;codecs=opus -> normalized audio/webm) + JSON send
+	oggBytes := []byte("OggS\x00\x02fake-opus-payload-bytes-123456")
+	upBuf, upCT := newAudioMultipart(t, "audio", "clip.ogg", "audio/ogg;codecs=opus", oggBytes, map[string]string{"duration_ms": "4200"})
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/voice-notes", upBuf)
+	req.Header.Set("Content-Type", upCT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 voice note upload, got %d: %s", w.Code, w.Body.String())
+	}
+	var uploaded struct {
+		Data VoiceNote `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &uploaded)
+	if uploaded.Data.MimeType != "audio/ogg" || uploaded.Data.DurationMs != 4200 || uploaded.Data.AudioURL == "" {
+		t.Fatalf("unexpected voice note metadata: %+v", uploaded.Data)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages", bytes.NewBufferString(`{"message_type":"voice_note","voice_note_id":"`+uploaded.Data.ID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 voice note message, got %d: %s", w.Code, w.Body.String())
+	}
+	var vnMsg struct {
+		Data Message `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &vnMsg)
+	if vnMsg.Data.MessageType != "voice_note" || vnMsg.Data.AudioURL != uploaded.Data.AudioURL || vnMsg.Data.AudioDurationMs != 4200 {
+		t.Fatalf("unexpected voice note message: %+v", vnMsg.Data)
+	}
+
+	// 3. Stream via ?token= query param + Range seeking (supports HTML5 <audio> tags)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, uploaded.Data.AudioURL+"?token="+accessTok, nil)
+	req.Header.Set("Range", "bytes=0-3")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusPartialContent || w.Body.String() != "OggS" || w.Header().Get("Content-Type") != "audio/ogg" {
+		t.Fatalf("unexpected streamed voice note response: %d ct=%s body=%q", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+	}
+
+	// 4. 1-step multipart directly to POST /messages/voice-note (magic-byte sniffed video/webm -> audio/webm)
+	webmBytes := []byte{0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42, 0x82, 0x88}
+	oneStepBuf, oneStepCT := newAudioMultipart(t, "file", "rec.webm", "video/webm", webmBytes, map[string]string{
+		"channel":     "general",
+		"duration_ms": "1850",
+		"content":     "Voice update",
+	})
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages/voice-note", oneStepBuf)
+	req.Header.Set("Content-Type", oneStepCT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 one-step voice note message, got %d: %s", w.Code, w.Body.String())
+	}
+	var directMsg struct {
+		Data Message `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &directMsg)
+	if directMsg.Data.AudioMIME != "audio/webm" || directMsg.Data.Content != "Voice update" || directMsg.Data.AudioDurationMs != 1850 {
+		t.Fatalf("unexpected one-step voice note message: %+v", directMsg.Data)
+	}
+
+	// 5. Deleting voice note message cleans up underlying audio blob -> 404
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/"+wsID+"/messages/"+directMsg.Data.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 delete voice note message, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, directMsg.Data.AudioURL+"?token="+accessTok, nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after voice note cleanup, got %d", w.Code)
 	}
 }

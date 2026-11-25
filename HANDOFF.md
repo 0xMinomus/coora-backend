@@ -58,13 +58,13 @@ Pilih salah satu dari 2 cara login di Flutter Web:
 | **F-12** Ringkasan Workspace | Header/detail workspace & status file Google | `GET /api/v1/workspaces/:id`, `/members`, `/tasks`, `/schedules`, `/google/files`, `/voice/active` |
 | **F-13** Papan Tugas (Kanban) | Filter status / milikku, drag-drop, cegah overwrite | `GET /workspaces/:id/tasks?status=...&assignee_id=me`, `PATCH /workspaces/:id/tasks/:taskId` (**selalu kirim `version`!** Bila dapat `409 version_conflict`, refresh board & tampilkan pesan) |
 | **F-14** / **F-14b** Detail Tugas & Check-in | Riwayat progres, lapor hambatan, tindak lanjut koordinator | `GET`/`POST /workspaces/:id/tasks/:taskId/checkins`, `GET /workspaces/:id/checkins/blockers`, `PATCH /workspaces/:id/checkins/:checkinId` (Owner) |
-| **F-15** Chat Kelompok | Riwayat pesan, edit/hapus pesan sendiri, real-time | `GET`/`POST /workspaces/:id/messages`, `PATCH`/`DELETE /workspaces/:id/messages/:messageId` + WS events `chat.message_*` |
+| **F-15** Chat Kelompok | Riwayat pesan, voice note, edit/hapus pesan sendiri, real-time | `GET`/`POST /workspaces/:id/messages`, `POST .../voice-notes`, `POST .../messages/voice-note`, `GET .../voice-notes/:voiceNoteId` (`Bearer` atau `?token=`), `PATCH`/`DELETE .../messages/:messageId` + WS `chat.message_*` |
 | **F-16** Voice Room | Live audio + online presence | `GET .../voice/active`, `POST .../voice/token` → konek pakai `livekit_client` dengan `livekit_url` & `token`; saat keluar **wajib** panggil `POST .../voice/leave` |
 | **F-17** / **F-18** Kalender Kelompok | Jadwal rapat + deadline + slot availability (`FR-19`) | `GET`/`POST`/`PATCH`/`DELETE /workspaces/:id/schedules`, plus `GET`/`POST`/`DELETE /workspaces/:id/availabilities` |
 | **F-19** Pusat Notifikasi | Badge unread & daftar notifikasi lintas workspace | `GET /api/v1/notifications`, `PATCH /notifications/:id/read`, `POST /notifications/read-all` *(dan tombol/opsional `POST /workspaces/:id/notifications/sync-deadlines`)* |
 | **F-20** File Kelompok & Editor | Buat / tautkan Google Docs, Sheets, Slides | `GET`/`POST /workspaces/:id/google/files`, `POST .../google/files/link`, `DELETE .../google/files/:linkId` |
 | **F-21** Pengaturan Workspace | Ubah workspace, role anggota, kelola undangan | `PATCH`/`DELETE /workspaces/:id`, `PATCH`/`DELETE /workspaces/:id/members/:userId`, `GET`/`DELETE /workspaces/:id/invitations/:invId` |
-| **F-22** Menu Profil & Putus Drive | Edit profil, status Drive, logout | `GET`/`PATCH /api/v1/auth/me`, `GET`/`DELETE /api/v1/google/oauth`, `POST /api/v1/auth/logout` |
+| **F-22** / **F-23** Menu Profil, Putus Drive & Hapus Akun | Edit profil, status Drive, logout, hapus akun (`F-23b`) | `GET`/`PATCH`/`DELETE /api/v1/auth/me` *(DELETE mengembalikan `409 sole_owner` bila masih menjadi satu-satunya koordinator di workspace beranggota >1)*, `GET`/`DELETE /api/v1/google/oauth`, `POST /api/v1/auth/logout` |
 
 ---
 

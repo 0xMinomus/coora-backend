@@ -18,21 +18,23 @@ import (
 )
 
 type memAuthRepo struct {
-	mu      sync.Mutex
-	users   map[string]User
-	byEmail map[string]string
-	bySub   map[string]string
-	tokens  map[string]RefreshTokenRecord
-	codes   map[string]GoogleLoginCodeRecord
+	mu             sync.Mutex
+	users          map[string]User
+	byEmail        map[string]string
+	bySub          map[string]string
+	tokens         map[string]RefreshTokenRecord
+	codes          map[string]GoogleLoginCodeRecord
+	soleOwnerUsers map[string]bool
 }
 
 func newMemAuthRepo() *memAuthRepo {
 	return &memAuthRepo{
-		users:   make(map[string]User),
-		byEmail: make(map[string]string),
-		bySub:   make(map[string]string),
-		tokens:  make(map[string]RefreshTokenRecord),
-		codes:   make(map[string]GoogleLoginCodeRecord),
+		users:          make(map[string]User),
+		byEmail:        make(map[string]string),
+		bySub:          make(map[string]string),
+		tokens:         make(map[string]RefreshTokenRecord),
+		codes:          make(map[string]GoogleLoginCodeRecord),
+		soleOwnerUsers: make(map[string]bool),
 	}
 }
 
@@ -98,14 +100,18 @@ func (m *memAuthRepo) GetUserByEmail(_ context.Context, email string) (User, err
 	if !ok {
 		return User{}, ErrUserNotFound
 	}
-	return m.users[id], nil
+	u := m.users[id]
+	if u.DeletedAt != nil {
+		return User{}, ErrUserNotFound
+	}
+	return u, nil
 }
 
 func (m *memAuthRepo) GetUserByID(_ context.Context, id string) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.users[id]
-	if !ok {
+	if !ok || u.DeletedAt != nil {
 		return User{}, ErrUserNotFound
 	}
 	return u, nil
@@ -115,7 +121,7 @@ func (m *memAuthRepo) UpdateProfile(_ context.Context, id, displayName, avatarUR
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.users[id]
-	if !ok {
+	if !ok || u.DeletedAt != nil {
 		return User{}, ErrUserNotFound
 	}
 	if displayName != "" {
@@ -125,6 +131,38 @@ func (m *memAuthRepo) UpdateProfile(_ context.Context, id, displayName, avatarUR
 	u.UpdatedAt = time.Now().UTC()
 	m.users[id] = u
 	return u, nil
+}
+
+func (m *memAuthRepo) DeleteAccount(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[id]
+	if !ok || u.DeletedAt != nil {
+		return ErrUserNotFound
+	}
+	if m.soleOwnerUsers[id] {
+		return ErrLastOwner
+	}
+	now := time.Now().UTC()
+	delete(m.byEmail, strings.ToLower(strings.TrimSpace(u.Email)))
+	if u.GoogleSub != nil {
+		delete(m.bySub, *u.GoogleSub)
+	}
+	u.DeletedAt = &now
+	u.Email = "deleted-" + id + "@deleted.coora.invalid"
+	u.GoogleSub = nil
+	u.PasswordHash = ""
+	u.AuthProvider = "deleted"
+	u.DisplayName = "Akun Dihapus"
+	u.AvatarURL = ""
+	m.users[id] = u
+	for k, rec := range m.tokens {
+		if rec.UserID == id && rec.RevokedAt == nil {
+			rec.RevokedAt = &now
+			m.tokens[k] = rec
+		}
+	}
+	return nil
 }
 
 func (m *memAuthRepo) SaveRefreshToken(_ context.Context, userID, tokenHash string, expiresAt time.Time) error {
@@ -422,5 +460,77 @@ func TestGoogleLoginFlowsAndPasswordDisabled(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on reused code, got %d", w.Code)
+	}
+}
+
+func TestDeleteAccountAndSoleOwnerGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newMemAuthRepo()
+	tm := NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	svc := NewService(repo, tm)
+	h := NewHandler(svc)
+
+	r := gin.New()
+	api := r.Group("/api/v1")
+	h.RegisterRoutes(api, RequireAuth(tm))
+
+	// Register user A (normal delete) and user B (sole owner blocked)
+	resA, err := svc.Register(context.Background(), "delete-me@example.com", "StrongPass123!", "User A")
+	if err != nil {
+		t.Fatalf("register A: %v", err)
+	}
+	resB, err := svc.Register(context.Background(), "owner@example.com", "StrongPass123!", "Owner B")
+	if err != nil {
+		t.Fatalf("register B: %v", err)
+	}
+	repo.soleOwnerUsers[resB.User.ID] = true
+
+	// Sole owner blocked -> 409 Conflict
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+resB.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for sole owner delete, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Confirmation email mismatch -> 400 Bad Request
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", bytes.NewBufferString(`{"email":"wrong@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+resA.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on mismatched confirm email, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Valid empty-body DELETE /api/v1/auth/me -> 200 deleted:true
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+resA.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"deleted":true`) {
+		t.Fatalf("expected 200 deleted:true, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// /me and /refresh fail after deletion
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+resA.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on /me after account deletion, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refresh_token":"`+resA.RefreshToken+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 refreshing revoked token of deleted account, got %d", w.Code)
+	}
+
+	// Same email can register fresh again after deletion
+	if _, err := svc.Register(context.Background(), "delete-me@example.com", "StrongPass123!", "User A Rejoined"); err != nil {
+		t.Fatalf("expected deleted email to be reusable for fresh signup, got %v", err)
 	}
 }

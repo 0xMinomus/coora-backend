@@ -65,6 +65,7 @@ Dua alur Google Sign-In tersedia:
 | `POST` | `/api/v1/auth/logout` | Publik | `{"refresh_token"}` | `{"logged_out": true}` |
 | `GET` | `/api/v1/auth/me` | Bearer | — | `User` object |
 | `PATCH` | `/api/v1/auth/me` | Bearer | `{"display_name","avatar_url"}` | `User` object |
+| `DELETE` | `/api/v1/auth/me` | Bearer | *(opsional)* `{"email"}` / `{"confirm_email"}` | `{"deleted": true}` *(soft-delete + wipe PII; tolak `409 sole_owner` bila masih jadi satu-satunya owner di workspace beranggota >1)* |
 | `POST` | `/api/v1/auth/register` | Publik *(Nonaktif)* | `{"email","password","display_name"}` | `403 auth_method_disabled` bila `ALLOW_PASSWORD_AUTH=false` |
 | `POST` | `/api/v1/auth/login` | Publik *(Nonaktif)* | `{"email","password"}` | `403 auth_method_disabled` bila `ALLOW_PASSWORD_AUTH=false` |
 
@@ -122,14 +123,17 @@ Priority valid: `low`, `medium`, `high`.
 
 ---
 
-## 6. Chat Messages
+## 6. Chat Messages & Voice Notes
 
 | Method | Path | Body / Query | Keterangan |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/workspaces/:workspaceId/messages` | `?channel=general&limit=50&before=<RFC3339>` | Pagination mundur berdasarkan `created_at` |
-| `POST` | `/api/v1/workspaces/:workspaceId/messages` | `{"channel":"general","content":"...","reply_to_id":null}` | Broadcast WS `chat.message_created` |
+| `GET` | `/api/v1/workspaces/:workspaceId/messages` | `?channel=general&limit=50&before=<RFC3339>` | Pagination mundur berdasarkan `created_at` (mengembalikan `message_type`: `"text" \| "voice_note"`, plus `audio_url`, `audio_mime_type`, `audio_duration_ms`) |
+| `POST` | `/api/v1/workspaces/:workspaceId/messages` | JSON `{"channel":"general","message_type":"text"\|"voice_note","content":"...","voice_note_id":"...","reply_to_id":null}` **atau** `multipart/form-data` (`audio`/`file`, `channel`, `duration_ms`, `content`, `reply_to_id`) | Mendukung pesan teks dan voice note (2-step via `voice_note_id` maupun 1-step multipart). Broadcast WS `chat.message_created` |
+| `POST` | `/api/v1/workspaces/:workspaceId/voice-notes` | `multipart/form-data`: field `audio` (atau `file`), opsional `duration_ms` | Upload audio voice note maks **5 MiB** (`audio/webm`, `ogg`, `mp4/m4a`, `mpeg/mp3`, `wav`, `aac`, `flac`). Balas `201`: `{id, audio_url, mime_type, duration_ms, size_bytes}` |
+| `POST` | `/api/v1/workspaces/:workspaceId/messages/voice-note` | `multipart/form-data`: `audio` (atau `file`), opsional `channel`, `duration_ms`, `content`, `reply_to_id` | Upload & langsung kirim pesan `voice_note` dalam 1 request. Broadcast WS `chat.message_created` |
+| `GET` | `/api/v1/workspaces/:workspaceId/voice-notes/:voiceNoteId` | Bearer header **atau** `?token=<access_token>` | Stream audio voice note (`Accept-Ranges: bytes` / HTTP `206`, aman untuk HTML5 `<audio>`) |
 | `PATCH` | `/api/v1/workspaces/:workspaceId/messages/:messageId` | `{"content":"..."}` | Hanya pengirim asli. Broadcast WS `chat.message_updated` |
-| `DELETE` | `/api/v1/workspaces/:workspaceId/messages/:messageId` | — | Hanya pengirim asli. Broadcast WS `chat.message_deleted` |
+| `DELETE` | `/api/v1/workspaces/:workspaceId/messages/:messageId` | — | Hanya pengirim asli (turut menghapus audio voice note terkait). Broadcast WS `chat.message_deleted` |
 
 ---
 
