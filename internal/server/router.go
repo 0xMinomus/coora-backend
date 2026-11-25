@@ -99,5 +99,8 @@ func NewRouter(d Deps) *gin.Engine {
 		d.CheckinH.RegisterRoutes(wsGroup)
 	}
 
+	audioWSGroup := api.Group("/workspaces/:workspaceId", auth.RequireAuthAllowQuery(d.TokenManager), workspace.RequireMember(d.WorkspaceRepo))
+	d.ChatH.RegisterAudioRoute(audioWSGroup)
+
 	return r
 }

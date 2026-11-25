@@ -14,18 +14,20 @@ var (
 	ErrAuthDisabled       = errors.New("password authentication is disabled; use Google login")
 	ErrGoogleUnconfigured = errors.New("google OAuth is not configured on the server")
 	ErrInvalidGoogleToken = errors.New("invalid or unverified Google token")
+	ErrLastOwner          = errors.New("transfer ownership or delete your workspaces before deleting your account")
 )
 
 type User struct {
-	ID           string    `json:"id"`
-	Email        string    `json:"email"`
-	PasswordHash string    `json:"-"`
-	GoogleSub    *string   `json:"-"`
-	AuthProvider string    `json:"auth_provider"`
-	DisplayName  string    `json:"display_name"`
-	AvatarURL    string    `json:"avatar_url"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           string     `json:"id"`
+	Email        string     `json:"email"`
+	PasswordHash string     `json:"-"`
+	GoogleSub    *string    `json:"-"`
+	AuthProvider string     `json:"auth_provider"`
+	DisplayName  string     `json:"display_name"`
+	AvatarURL    string     `json:"avatar_url"`
+	DeletedAt    *time.Time `json:"-"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 type RefreshTokenRecord struct {

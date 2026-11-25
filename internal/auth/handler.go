@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,6 +35,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
 	protected := g.Group("", authMW)
 	protected.GET("/me", h.me)
 	protected.PATCH("/me", h.updateMe)
+	protected.DELETE("/me", h.deleteMe)
 }
 
 func (h *Handler) googleIDTokenLogin(c *gin.Context) {
@@ -241,4 +243,34 @@ func (h *Handler) updateMe(c *gin.Context) {
 		return
 	}
 	httputil.JSON(c, http.StatusOK, u)
+}
+
+func (h *Handler) deleteMe(c *gin.Context) {
+	var req struct {
+		Email        string `json:"email"`
+		ConfirmEmail string `json:"confirm_email"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	confirm := strings.TrimSpace(req.ConfirmEmail)
+	if confirm == "" {
+		confirm = strings.TrimSpace(req.Email)
+	}
+	err := h.svc.DeleteAccount(c.Request.Context(), UserID(c), confirm)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUserNotFound):
+			httputil.NotFound(c, "not_found", "user not found")
+		case errors.Is(err, ErrValidation):
+			httputil.BadRequest(c, "validation_error", err.Error())
+		case errors.Is(err, ErrLastOwner):
+			httputil.Conflict(c, "sole_owner", err.Error())
+		default:
+			httputil.InternalError(c, "failed to delete account")
+		}
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{"deleted": true})
 }
