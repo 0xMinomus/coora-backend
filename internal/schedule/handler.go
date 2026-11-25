@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
 	"github.com/0xMinomus/coora-backend/internal/httputil"
@@ -57,6 +58,16 @@ func (h *Handler) createSchedule(c *gin.Context) {
 		httputil.BadRequest(c, "validation_error", "title, starts_at, and ends_at are required")
 		return
 	}
+	if utf8.RuneCountInString(strings.TrimSpace(req.Title)) > 200 ||
+		utf8.RuneCountInString(strings.TrimSpace(req.Description)) > 5000 ||
+		utf8.RuneCountInString(strings.TrimSpace(req.LocationOrLink)) > 500 {
+		httputil.BadRequest(c, "validation_error", "title, description, or location_or_link exceeds maximum length")
+		return
+	}
+	if !httputil.IsSafeURLOrText(req.LocationOrLink, false) {
+		httputil.BadRequest(c, "validation_error", "location_or_link uses an unsafe URL scheme")
+		return
+	}
 	if !req.EndsAt.After(req.StartsAt) {
 		httputil.BadRequest(c, "validation_error", ErrInvalidTimeRange.Error())
 		return
@@ -85,6 +96,20 @@ func (h *Handler) updateSchedule(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
 		return
+	}
+	if req.Title != nil && (strings.TrimSpace(*req.Title) == "" || utf8.RuneCountInString(strings.TrimSpace(*req.Title)) > 200) {
+		httputil.BadRequest(c, "validation_error", "title must be 1..200 characters")
+		return
+	}
+	if req.Description != nil && utf8.RuneCountInString(strings.TrimSpace(*req.Description)) > 5000 {
+		httputil.BadRequest(c, "validation_error", "description exceeds 5000 characters")
+		return
+	}
+	if req.LocationOrLink != nil {
+		if utf8.RuneCountInString(strings.TrimSpace(*req.LocationOrLink)) > 500 || !httputil.IsSafeURLOrText(*req.LocationOrLink, false) {
+			httputil.BadRequest(c, "validation_error", "location_or_link is invalid or uses an unsafe URL scheme")
+			return
+		}
 	}
 	wsID := c.Param("workspaceId")
 	userID := auth.UserID(c)
@@ -198,6 +223,10 @@ func (h *Handler) createReminder(c *gin.Context) {
 	}
 	rm, err := h.repo.CreateReminder(c.Request.Context(), c.Param("workspaceId"), req.TargetType, req.TargetID, req.RemindAt)
 	if err != nil {
+		if errors.Is(err, ErrReminderTargetNotFound) {
+			httputil.NotFound(c, "not_found", "reminder target not found in workspace")
+			return
+		}
 		httputil.InternalError(c, "failed to create reminder")
 		return
 	}

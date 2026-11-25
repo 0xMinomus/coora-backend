@@ -35,6 +35,7 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	tokenMgr := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 	authRepo := auth.NewGormRepository(gdb)
+	activeAuth := auth.NewActiveAuth(tokenMgr, authRepo)
 	authSvc := auth.NewServiceWithOptions(authRepo, tokenMgr, cfg.AllowPasswordAuth, auth.GoogleConfig{
 		ClientID:        cfg.GoogleClientID,
 		ClientSecret:    cfg.GoogleClientSecret,
@@ -52,6 +53,12 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
 	voiceRepo := realtime.NewGormVoiceRepository(gdb)
 	rtHandler := realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo)
+	rtHandler.SetSecurityOptions(cfg.CORSAllowedOrigins, authRepo)
+	wsHandler.SetEvictHooks(hub.EvictUser, hub.EvictWorkspace)
+	authHandler.SetPostDeleteHook(func(userID string) {
+		activeAuth.Invalidate(userID)
+		hub.EvictAllForUser(userID)
+	})
 
 	notifRepo := notification.NewGormRepository(gdb)
 	notifSvc := notification.NewService(notifRepo)
@@ -85,6 +92,7 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 	router := NewRouter(Deps{
 		Config:        cfg,
 		TokenManager:  tokenMgr,
+		ActiveAuth:    activeAuth,
 		AuthHandler:   authHandler,
 		WorkspaceRepo: wsRepo,
 		WorkspaceH:    wsHandler,

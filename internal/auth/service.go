@@ -8,6 +8,8 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+
+	"github.com/0xMinomus/coora-backend/internal/httputil"
 )
 
 type Service struct {
@@ -79,7 +81,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (AuthResult
 		}
 		return AuthResult{}, err
 	}
-	if u.PasswordHash == "" || VerifyPassword(u.PasswordHash, password) != nil {
+	if u.AuthProvider != "local" || u.PasswordHash == "" || VerifyPassword(u.PasswordHash, password) != nil {
 		return AuthResult{}, ErrInvalidCreds
 	}
 	return s.issueSession(ctx, u)
@@ -119,7 +121,10 @@ func (s *Service) Me(ctx context.Context, userID string) (User, error) {
 }
 
 func (s *Service) UpdateProfile(ctx context.Context, userID, displayName, avatarURL string) (User, error) {
-	return s.repo.UpdateProfile(ctx, userID, displayName, avatarURL)
+	if !httputil.IsSafeURLOrText(avatarURL, true) {
+		return User{}, fmt.Errorf("%w: avatar_url must be an http(s) URL", ErrValidation)
+	}
+	return s.repo.UpdateProfile(ctx, userID, strings.TrimSpace(displayName), strings.TrimSpace(avatarURL))
 }
 
 // DeleteAccount verifies optional confirmation email if supplied and soft-deletes + anonymizes the user account.

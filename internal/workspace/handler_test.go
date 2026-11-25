@@ -155,7 +155,7 @@ func (m *memWSRepo) RemoveMember(_ context.Context, workspaceID, targetUserID st
 func (m *memWSRepo) CreateInvitation(_ context.Context, workspaceID, createdBy, email, role string, ttl time.Duration) (CreatedInvitation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if role != "owner" {
+	if strings.TrimSpace(email) == "" || role != "owner" {
 		role = "member"
 	}
 	tok := "tok-" + uuid.NewString()
@@ -394,12 +394,55 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 		t.Fatalf("unexpected ClassifyInvitationStatus result")
 	}
 
-	// 6. Member cannot create invitation -> 403
+	// 6. Member cannot create or list invitations -> 403
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/invitations", bytes.NewBufferString(`{}`))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for member creating invite, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID+"/invitations", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member listing invitations, got %d", w.Code)
+	}
+
+	// 7. BE-07: Owner listing invitations succeeds (200), and open invitation forces role=member
+	actorID = ownerID
+	actorEmail = "owner@example.com"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID+"/invitations", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for owner listing invitations, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/invitations", bytes.NewBufferString(`{"email":"","role":"owner"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for open invitation, got %d: %s", w.Code, w.Body.String())
+	}
+	var openOwnerAttempt struct {
+		Data CreatedInvitation `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &openOwnerAttempt)
+	if openOwnerAttempt.Data.Invitation.Role != "member" {
+		t.Fatalf("expected open invite to downgrade role=owner to member, got %q", openOwnerAttempt.Data.Invitation.Role)
+	}
+
+	// 8. BE-03: RemoveMember triggers eviction hook
+	var evictedWS, evictedUser string
+	h.SetEvictHooks(func(ws, uid string) {
+		evictedWS = ws
+		evictedUser = uid
+	}, nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/"+wsID+"/members/"+memberID, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 removing member, got %d: %s", w.Code, w.Body.String())
+	}
+	if evictedWS != wsID || evictedUser != memberID {
+		t.Fatalf("expected eviction hook for (%s, %s), got (%s, %s)", wsID, memberID, evictedWS, evictedUser)
 	}
 }

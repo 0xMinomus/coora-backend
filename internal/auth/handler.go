@@ -1,8 +1,11 @@
 package auth
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,12 +14,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const oauthLoginCookieName = "coora_oauth_login"
+
 type Handler struct {
-	svc *Service
+	svc      *Service
+	onDelete func(userID string)
 }
 
 func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
+}
+
+// SetPostDeleteHook registers a callback run after an account is soft-deleted (e.g. evicting live sockets and auth cache).
+func (h *Handler) SetPostDeleteHook(fn func(userID string)) {
+	h.onDelete = fn
 }
 
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
@@ -74,8 +85,30 @@ func (h *Handler) googleLoginURL(c *gin.Context) {
 	httputil.JSON(c, http.StatusOK, gin.H{"auth_url": authURL})
 }
 
+func isSecureRequest(c *gin.Context) bool {
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
+func setOAuthCookie(c *gin.Context, name, value string, maxAge int) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   isSecureRequest(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func (h *Handler) googleLoginStart(c *gin.Context) {
-	authURL, err := h.svc.BuildGoogleLoginURL(c.Query("redirect_to"))
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		httputil.InternalError(c, "failed to start Google login")
+		return
+	}
+	cookieSecret := base64.RawURLEncoding.EncodeToString(buf)
+	authURL, err := h.svc.BuildGoogleLoginURLWithBinding(c.Query("redirect_to"), HashToken(cookieSecret))
 	if err != nil {
 		if errors.Is(err, ErrGoogleUnconfigured) {
 			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
@@ -84,17 +117,22 @@ func (h *Handler) googleLoginStart(c *gin.Context) {
 		httputil.InternalError(c, "failed to start Google login")
 		return
 	}
+	setOAuthCookie(c, oauthLoginCookieName, cookieSecret, 600)
 	c.Redirect(http.StatusFound, authURL)
 }
 
 func (h *Handler) GoogleLoginCallback(c *gin.Context) {
 	if e := c.Query("error"); e != "" {
-		httputil.BadRequest(c, "oauth_denied", "Google login declined: "+e)
+		httputil.BadRequest(c, "oauth_denied", "Google login declined")
 		return
 	}
-	plainCode, redirectTo, err := h.svc.HandleGoogleLoginCallback(c.Request.Context(), c.Query("code"), c.Query("state"))
+	cookieSecret, _ := c.Cookie(oauthLoginCookieName)
+	setOAuthCookie(c, oauthLoginCookieName, "", -1)
+
+	plainCode, redirectTo, err := h.svc.HandleGoogleLoginCallbackWithBinding(c.Request.Context(), c.Query("code"), c.Query("state"), cookieSecret)
 	if err != nil {
-		httputil.BadRequest(c, "google_login_failed", err.Error())
+		log.Printf("google login callback error: %v", err)
+		httputil.BadRequest(c, "google_login_failed", "Google authentication failed")
 		return
 	}
 	if redirectTo != "" {
@@ -235,11 +273,14 @@ func (h *Handler) updateMe(c *gin.Context) {
 	}
 	u, err := h.svc.UpdateProfile(c.Request.Context(), UserID(c), req.DisplayName, req.AvatarURL)
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
+		switch {
+		case errors.Is(err, ErrUserNotFound):
 			httputil.NotFound(c, "not_found", "user not found")
-			return
+		case errors.Is(err, ErrValidation):
+			httputil.BadRequest(c, "validation_error", err.Error())
+		default:
+			httputil.InternalError(c, "failed to update profile")
 		}
-		httputil.InternalError(c, "failed to update profile")
 		return
 	}
 	httputil.JSON(c, http.StatusOK, u)
@@ -258,7 +299,8 @@ func (h *Handler) deleteMe(c *gin.Context) {
 	if confirm == "" {
 		confirm = strings.TrimSpace(req.Email)
 	}
-	err := h.svc.DeleteAccount(c.Request.Context(), UserID(c), confirm)
+	uid := UserID(c)
+	err := h.svc.DeleteAccount(c.Request.Context(), uid, confirm)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrUserNotFound):
@@ -271,6 +313,9 @@ func (h *Handler) deleteMe(c *gin.Context) {
 			httputil.InternalError(c, "failed to delete account")
 		}
 		return
+	}
+	if h.onDelete != nil {
+		h.onDelete(uid)
 	}
 	httputil.JSON(c, http.StatusOK, gin.H{"deleted": true})
 }

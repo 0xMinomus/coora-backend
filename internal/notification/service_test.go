@@ -124,8 +124,10 @@ func (m *memNotifRepo) ListDueReminders(_ context.Context, _ string, _ time.Time
 	return append([]DueReminder(nil), m.reminders...), nil
 }
 
-func (m *memNotifRepo) MarkReminderSent(_ context.Context, _ string) error    { return nil }
-func (m *memNotifRepo) CancelTaskReminders(_ context.Context, _ string) error { return nil }
+func (m *memNotifRepo) MarkReminderSent(_ context.Context, _ string) error { return nil }
+func (m *memNotifRepo) CancelTaskReminders(_ context.Context, _, _ string) error {
+	return nil
+}
 
 func TestProcessDeadlinesIdempotencyAndDeadlineUpdate(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)

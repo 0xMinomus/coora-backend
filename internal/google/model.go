@@ -10,12 +10,14 @@ import (
 const DriveFileScope = "https://www.googleapis.com/auth/drive.file"
 
 var (
-	ErrNotConfigured     = errors.New("google OAuth is not configured on the server")
-	ErrNotConnected      = errors.New("google account is not connected for this user")
-	ErrInsufficientScope = errors.New("google account did not grant drive.file scope")
-	ErrFileNotFound      = errors.New("google file link not found")
-	ErrInvalidFileType   = errors.New("file type must be doc, sheet, or slide")
-	ErrInvalidGoogleURL  = errors.New("could not extract Google file ID from URL or input")
+	ErrNotConfigured       = errors.New("google OAuth is not configured on the server")
+	ErrNotConnected        = errors.New("google account is not connected for this user")
+	ErrInsufficientScope   = errors.New("google account did not grant drive.file scope")
+	ErrFileNotFound        = errors.New("google file link not found")
+	ErrInvalidFileType     = errors.New("file type must be doc, sheet, or slide")
+	ErrInvalidGoogleURL    = errors.New("could not extract Google file ID from URL or input")
+	ErrForbidden           = errors.New("forbidden")
+	ErrGoogleEmailMismatch = errors.New("connected Google account does not match your Coora login email")
 )
 
 type FileKind struct {

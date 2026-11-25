@@ -18,8 +18,8 @@ func (s *Service) Notify(ctx context.Context, in CreateInput) (bool, error) {
 	return s.repo.CreateIdempotent(ctx, in)
 }
 
-func (s *Service) CancelTaskReminders(ctx context.Context, taskID string) error {
-	return s.repo.CancelTaskReminders(ctx, taskID)
+func (s *Service) CancelTaskReminders(ctx context.Context, workspaceID, taskID string) error {
+	return s.repo.CancelTaskReminders(ctx, workspaceID, taskID)
 }
 
 func (s *Service) ListForUser(ctx context.Context, userID, workspaceID string, unreadOnly bool, limit int) ([]Notification, int64, error) {
@@ -103,7 +103,7 @@ func (s *Service) ProcessDeadlines(ctx context.Context, workspaceID string, now 
 
 	for _, rm := range reminders {
 		if rm.TargetType == "task" && rm.TaskStatus == "completed" {
-			_ = s.repo.CancelTaskReminders(ctx, rm.TargetID)
+			_ = s.repo.CancelTaskReminders(ctx, rm.WorkspaceID, rm.TargetID)
 			continue
 		}
 		if rm.OwnerUserID == "" {

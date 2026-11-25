@@ -17,11 +17,11 @@ func NewTaskNotificationHook(svc *notification.Service) task.LifecycleHook {
 	return &taskNotificationHook{svc: svc}
 }
 
-func (h *taskNotificationHook) OnTaskCompletedOrDeadlineChanged(ctx context.Context, taskID string) {
+func (h *taskNotificationHook) OnTaskCompletedOrDeadlineChanged(ctx context.Context, workspaceID, taskID string) {
 	if h.svc == nil {
 		return
 	}
-	_ = h.svc.CancelTaskReminders(ctx, taskID)
+	_ = h.svc.CancelTaskReminders(ctx, workspaceID, taskID)
 }
 
 func (h *taskNotificationHook) OnTaskAssigned(ctx context.Context, t task.Task, actorID string) {

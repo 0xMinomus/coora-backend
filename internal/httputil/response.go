@@ -2,6 +2,7 @@ package httputil
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -17,17 +18,68 @@ type ErrorBody struct {
 	RequestID string            `json:"request_id"`
 }
 
-// RequestIDMiddleware attaches a correlation ID to every request and response header.
+// RequestIDMiddleware attaches a sanitized correlation ID to every request and response header.
 func RequestIDMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		rid := c.GetHeader("X-Request-ID")
-		if rid == "" {
-			rid = uuid.NewString()
-		}
+		rid := sanitizeRequestID(c.GetHeader("X-Request-ID"))
 		c.Set(RequestIDKey, rid)
 		c.Header("X-Request-ID", rid)
 		c.Next()
 	}
+}
+
+func sanitizeRequestID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 || len(raw) > 64 {
+		return uuid.NewString()
+	}
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {
+			continue
+		}
+		return uuid.NewString()
+	}
+	return raw
+}
+
+// SecurityHeadersMiddleware adds baseline hardening headers on API responses.
+func SecurityHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		c.Next()
+	}
+}
+
+// MaxBodyBytesMiddleware caps non-multipart request bodies to protect memory from oversized JSON payloads.
+func MaxBodyBytesMiddleware(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil && !strings.HasPrefix(strings.ToLower(c.ContentType()), "multipart/form-data") {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		c.Next()
+	}
+}
+
+// IsSafeURLOrText rejects dangerous script/data URI schemes in user-supplied URLs or location strings.
+func IsSafeURLOrText(raw string, requireHTTP bool) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	for _, blocked := range []string{"javascript:", "data:", "vbscript:", "file:"} {
+		if strings.HasPrefix(lower, blocked) {
+			return false
+		}
+	}
+	if requireHTTP {
+		return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+	}
+	return true
 }
 
 func RequestID(c *gin.Context) string {

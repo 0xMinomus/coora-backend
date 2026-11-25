@@ -15,6 +15,7 @@ import (
 
 // Config holds runtime settings loaded from environment variables.
 type Config struct {
+	Host               string
 	Port               string
 	GinMode            string
 	CORSAllowedOrigins []string
@@ -48,6 +49,7 @@ func Load() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
+		Host:                       strings.TrimSpace(os.Getenv("HOST")),
 		Port:                       envOr("PORT", "8080"),
 		GinMode:                    envOr("GIN_MODE", "debug"),
 		CORSAllowedOrigins:         splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
@@ -72,6 +74,9 @@ func Load() (*Config, error) {
 	if cfg.JWTSecret == "" {
 		return nil, errors.New("JWT_SECRET is required")
 	}
+	if len(cfg.JWTSecret) < 32 || cfg.JWTSecret == "replace-with-64-char-hex-secret" {
+		return nil, errors.New("JWT_SECRET must be at least 32 characters and not a placeholder")
+	}
 
 	if rawKey := strings.TrimSpace(os.Getenv("TOKEN_ENCRYPTION_KEY")); rawKey != "" {
 		key, err := parse32ByteKey(rawKey)
@@ -79,6 +84,8 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("invalid TOKEN_ENCRYPTION_KEY: %w", err)
 		}
 		cfg.TokenEncryptionKey = key
+	} else if cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "" {
+		return nil, errors.New("TOKEN_ENCRYPTION_KEY is required when Google OAuth is configured")
 	}
 
 	return cfg, nil

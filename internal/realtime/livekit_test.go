@@ -288,3 +288,72 @@ func TestRealWebSocketAndMultiUserVoiceLifecycle(t *testing.T) {
 
 	_ = tok2
 }
+
+func TestSecurityHubEvictionOriginAndVoiceEndRBAC(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	hub := NewHub()
+	c1 := hub.Register("ws-1", "u1", nil)
+	c2 := hub.Register("ws-2", "u1", nil)
+
+	hub.EvictUser("ws-1", "u1")
+	for range c1.send {
+	}
+	select {
+	case _, open := <-c2.send:
+		if !open {
+			t.Fatal("ws-2 client should remain open after EvictUser on ws-1")
+		}
+	default:
+	}
+
+	hub.EvictAllForUser("u1")
+	for range c2.send {
+	}
+
+	tm := auth.NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	tok1, _, _ := tm.IssueAccessToken(auth.User{ID: "u1", Email: "u1@example.com"})
+	members := stubMembers{"ws-1:u1": true}
+	voiceRepo := newMemVoiceRepo()
+	h := NewHandler(hub, tm, members, NewLiveKitSigner("wss://lk.example.com", "k", "s"), voiceRepo)
+	h.SetSecurityOptions([]string{"https://app.coora.tech"}, nil)
+
+	r := gin.New()
+	api := r.Group("/api/v1")
+	h.RegisterWSRoute(api)
+	role := "member"
+	wsGroup := api.Group("/workspaces/:workspaceId", func(c *gin.Context) {
+		c.Set(auth.ContextUserIDKey, "u1")
+		c.Set("workspace_role", role)
+		c.Next()
+	})
+	h.RegisterVoiceRoutes(wsGroup)
+
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	// Disallowed origin on WS handshake -> error / 403
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/workspaces/ws-1/ws?token=" + tok1
+	if _, err := websocket.Dial(wsURL, "", "https://evil.example.com"); err == nil {
+		t.Fatal("expected WS dial with disallowed origin to fail")
+	}
+
+	// BE-07: member cannot POST /voice/end -> 403; owner -> 200
+	res, err := http.Post(srv.URL+"/api/v1/workspaces/ws-1/voice/end", "application/json", nil)
+	if err != nil {
+		t.Fatalf("member voice/end request error: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for member calling voice/end, got %d", res.StatusCode)
+	}
+
+	role = "owner"
+	res, err = http.Post(srv.URL+"/api/v1/workspaces/ws-1/voice/end", "application/json", nil)
+	if err != nil {
+		t.Fatalf("owner voice/end request error: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for owner calling voice/end, got %d", res.StatusCode)
+	}
+}

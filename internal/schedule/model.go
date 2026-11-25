@@ -6,10 +6,11 @@ import (
 )
 
 var (
-	ErrScheduleNotFound     = errors.New("schedule not found")
-	ErrAvailabilityNotFound = errors.New("availability slot not found")
-	ErrReminderNotFound     = errors.New("reminder not found")
-	ErrInvalidTimeRange     = errors.New("ends_at must be after starts_at")
+	ErrScheduleNotFound       = errors.New("schedule not found")
+	ErrAvailabilityNotFound   = errors.New("availability slot not found")
+	ErrReminderNotFound       = errors.New("reminder not found")
+	ErrReminderTargetNotFound = errors.New("reminder target not found in workspace")
+	ErrInvalidTimeRange       = errors.New("ends_at must be after starts_at")
 )
 
 type Schedule struct {

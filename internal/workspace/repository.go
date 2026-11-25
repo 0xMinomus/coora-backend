@@ -251,13 +251,19 @@ func (r *GormRepository) RemoveMember(ctx context.Context, workspaceID, targetUs
 			return ErrCannotRemoveOwner
 		}
 	}
-	return r.db.WithContext(ctx).
-		Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
-		Delete(&memberRow{}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
+			Delete(&memberRow{}).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`DELETE FROM voice_participants WHERE workspace_id = ? AND user_id = ?`, workspaceID, targetUserID).Error
+	})
 }
 
 func (r *GormRepository) CreateInvitation(ctx context.Context, workspaceID, createdBy, email, role string, ttl time.Duration) (CreatedInvitation, error) {
-	if role != "owner" {
+	cleanEmail := strings.ToLower(strings.TrimSpace(email))
+	// Open multi-use links (email == "") must never grant owner privilege (BE-07).
+	if cleanEmail == "" || role != "owner" {
 		role = "member"
 	}
 	if ttl <= 0 {
@@ -274,7 +280,7 @@ func (r *GormRepository) CreateInvitation(ctx context.Context, workspaceID, crea
 	row := invitationRow{
 		WorkspaceID: workspaceID,
 		CreatedBy:   createdBy,
-		Email:       strings.ToLower(strings.TrimSpace(email)),
+		Email:       cleanEmail,
 		TokenHash:   hash,
 		Role:        role,
 		ExpiresAt:   exp,

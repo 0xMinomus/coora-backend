@@ -9,16 +9,26 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/0xMinomus/coora-backend/internal/auth"
+	"github.com/gin-gonic/gin"
 )
 
 type memGoogleRepo struct {
-	mu    sync.Mutex
-	conns map[string]OAuthConnection
-	links []FileLink
+	mu         sync.Mutex
+	conns      map[string]OAuthConnection
+	links      []FileLink
+	users      map[string]struct{ email, provider string }
+	usedNonces map[string]bool
 }
 
 func newMemGoogleRepo() *memGoogleRepo {
-	return &memGoogleRepo{conns: make(map[string]OAuthConnection)}
+	return &memGoogleRepo{
+		conns:      make(map[string]OAuthConnection),
+		users:      make(map[string]struct{ email, provider string }),
+		usedNonces: make(map[string]bool),
+	}
 }
 
 func (m *memGoogleRepo) UpsertOAuthConnection(_ context.Context, conn OAuthConnection) error {
@@ -65,7 +75,48 @@ func (m *memGoogleRepo) ListFileLinks(_ context.Context, workspaceID string) ([]
 	return out, nil
 }
 
-func (m *memGoogleRepo) DeleteFileLink(_ context.Context, _, _ string) error { return nil }
+func (m *memGoogleRepo) GetFileLink(_ context.Context, workspaceID, linkID string) (FileLink, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.links {
+		if l.WorkspaceID == workspaceID && l.ID == linkID {
+			return l, nil
+		}
+	}
+	return FileLink{}, ErrFileNotFound
+}
+
+func (m *memGoogleRepo) DeleteFileLink(_ context.Context, workspaceID, linkID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, l := range m.links {
+		if l.WorkspaceID == workspaceID && l.ID == linkID {
+			m.links = append(m.links[:i], m.links[i+1:]...)
+			return nil
+		}
+	}
+	return ErrFileNotFound
+}
+
+func (m *memGoogleRepo) GetUserLoginIdentity(_ context.Context, userID string) (string, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return "", "", ErrNotConnected
+	}
+	return u.email, u.provider, nil
+}
+
+func (m *memGoogleRepo) ConsumeOAuthStateNonce(_ context.Context, nonceHash string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.usedNonces[nonceHash] {
+		return false, nil
+	}
+	m.usedNonces[nonceHash] = true
+	return true, nil
+}
 
 func TestParseGoogleFileRef(t *testing.T) {
 	id, kind, err := ParseGoogleFileRef("https://docs.google.com/document/d/195j9eDD3ccgjQRttHhJPymLJUCOUjs-jmwTrekvdjFE/edit", "")
@@ -104,6 +155,8 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 				"expires_in":    3600,
 				"scope":         "openid email " + DriveFileScope,
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "user1@gmail.com"})
 		case r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":          "doc-abc-123456",
@@ -120,6 +173,7 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 	defer mockGoogle.Close()
 
 	repo := newMemGoogleRepo()
+	repo.users["user-1"] = struct{ email, provider string }{email: "user1@gmail.com", provider: "google"}
 	svc := NewService(ServiceConfig{
 		ClientID:     "client-id",
 		ClientSecret: "client-secret",
@@ -129,6 +183,7 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 		AuthBaseURL:  mockGoogle.URL + "/auth",
 		OAuthBaseURL: mockGoogle.URL,
 		APIBaseURL:   mockGoogle.URL,
+		UserInfoURL:  mockGoogle.URL + "/userinfo",
 	}, repo)
 
 	authURL, err := svc.BuildAuthURL("user-1")
@@ -157,5 +212,127 @@ func TestEncryptDecryptAndOAuthCreateFileFlow(t *testing.T) {
 	}
 	if sharedPayload["type"] != "anyone" || sharedPayload["role"] != "writer" {
 		t.Fatalf("expected type=anyone writer permission, got %+v", sharedPayload)
+	}
+}
+
+func TestGoogleDriveOAuthSessionBindingAndFileDeleteRBAC(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	key := []byte("0123456789abcdef0123456789abcdef")
+	connectedEmail := "attacker@gmail.com"
+	mockGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "mock-access",
+				"refresh_token": "mock-refresh",
+				"expires_in":    3600,
+				"scope":         "openid email " + DriveFileScope,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": connectedEmail})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockGoogle.Close()
+
+	repo := newMemGoogleRepo()
+	repo.users["user-attacker"] = struct{ email, provider string }{email: "attacker@gmail.com", provider: "google"}
+	repo.users["user-owner"] = struct{ email, provider string }{email: "owner@gmail.com", provider: "google"}
+	svc := NewService(ServiceConfig{
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+		RedirectURL:  "http://localhost:8080/auth/google/callback",
+		StateSecret:  []byte("state-secret-key"),
+		TokenEncKey:  key,
+		AuthBaseURL:  mockGoogle.URL + "/auth",
+		OAuthBaseURL: mockGoogle.URL,
+		APIBaseURL:   mockGoogle.URL,
+		UserInfoURL:  mockGoogle.URL + "/userinfo",
+	}, repo)
+	h := NewHandler(svc, nil, "")
+
+	actorID := "user-attacker"
+	actorRole := "member"
+	r := gin.New()
+	authMW := func(c *gin.Context) {
+		c.Set(auth.ContextUserIDKey, actorID)
+		c.Set("workspace_role", actorRole)
+		c.Next()
+	}
+	h.RegisterRoutes(r.Group("/api/v1"), authMW)
+	h.RegisterWorkspaceRoutes(r.Group("/api/v1/workspaces/:workspaceId", authMW))
+
+	// BE-02: /google/oauth/start sets HttpOnly cookie and rejects missing cookie
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/google/oauth/start", nil))
+	if w.Code != http.StatusFound {
+		t.Fatalf("expected 302 from /google/oauth/start, got %d", w.Code)
+	}
+	var driveCookie *http.Cookie
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == oauthDriveCookieName {
+			driveCookie = ck
+		}
+	}
+	if driveCookie == nil || !driveCookie.HttpOnly {
+		t.Fatalf("expected HttpOnly %s cookie", oauthDriveCookieName)
+	}
+	u, _ := url.Parse(w.Header().Get("Location"))
+	state := u.Query().Get("state")
+
+	// Missing cookie rejected
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/google/oauth/callback?code=c1&state="+url.QueryEscape(state), nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without drive cookie, got %d", w.Code)
+	}
+
+	// Mismatched victim Google email rejected with 403 even via non-cookie /oauth/url flow
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/google/oauth/url", nil))
+	var urlResp struct {
+		Data struct {
+			AuthURL string `json:"auth_url"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &urlResp)
+	u2, _ := url.Parse(urlResp.Data.AuthURL)
+	connectedEmail = "victim@gmail.com"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/google/oauth/callback?code=c1&state="+url.QueryEscape(u2.Query().Get("state")), nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when Google Drive email mismatches Coora login email, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Matching email + valid cookie succeeds once, replay rejected
+	connectedEmail = "attacker@gmail.com"
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/google/oauth/callback?code=c1&state="+url.QueryEscape(state), nil)
+	req.AddCookie(driveCookie)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid cookie & matching email, got %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/google/oauth/callback?code=c1&state="+url.QueryEscape(state), nil)
+	req2.AddCookie(driveCookie)
+	r.ServeHTTP(w, req2)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on state replay, got %d", w.Code)
+	}
+
+	// BE-07: Member cannot unlink a file uploaded by another user; uploader or owner can
+	repo.links = append(repo.links, FileLink{ID: "link-owner", WorkspaceID: "ws-1", OwnerUserID: "user-owner"})
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/ws-1/google/files/link-owner", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member deleting another user's file link, got %d", w.Code)
+	}
+	actorID = "user-owner"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/ws-1/google/files/link-owner", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for uploader deleting own file link, got %d", w.Code)
 	}
 }

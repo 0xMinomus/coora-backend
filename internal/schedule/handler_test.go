@@ -116,6 +116,12 @@ func (m *memScheduleRepo) ListReminders(_ context.Context, workspaceID string) (
 func (m *memScheduleRepo) CreateReminder(_ context.Context, workspaceID, targetType, targetID string, remindAt time.Time) (Reminder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if targetType == "schedule" {
+		s, ok := m.schedules[targetID]
+		if !ok || s.WorkspaceID != workspaceID {
+			return Reminder{}, ErrReminderTargetNotFound
+		}
+	}
 	r := Reminder{
 		ID:             uuid.NewString(),
 		WorkspaceID:    workspaceID,
@@ -183,5 +189,33 @@ func TestScheduleAndReminderHandlers(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201 reminder, got %d", w.Code)
+	}
+
+	// BE-04: cross-workspace reminder target -> 404
+	otherWS := uuid.NewString()
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+otherWS+"/reminders", bytes.NewBufferString(`{"target_type":"schedule","target_id":"`+sResp.Data.ID+`","remind_at":"2026-11-21T09:30:00Z"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-workspace reminder target, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Unsafe javascript: scheme in location_or_link -> 400
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/schedules", bytes.NewBufferString(`{"title":"XSS","location_or_link":"javascript:alert(1)","starts_at":"2026-11-21T10:00:00Z","ends_at":"2026-11-21T11:00:00Z"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsafe location_or_link scheme, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Plain text location remains allowed -> 201
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/schedules", bytes.NewBufferString(`{"title":"Offline Sync","location_or_link":"Ruang 302","starts_at":"2026-11-21T10:00:00Z","ends_at":"2026-11-21T11:00:00Z"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for plain text location, got %d: %s", w.Code, w.Body.String())
 	}
 }

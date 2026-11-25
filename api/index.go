@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"sync"
@@ -39,12 +40,13 @@ func getApp() (*server.App, error) {
 func Handler(w http.ResponseWriter, r *http.Request) {
 	app, err := getApp()
 	if err != nil {
+		log.Printf("serverless init failed: %v", err)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": map[string]string{
 				"code":    "init_error",
-				"message": err.Error(),
+				"message": "service initialization failed",
 			},
 		})
 		return

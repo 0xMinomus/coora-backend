@@ -18,7 +18,7 @@ type Repository interface {
 	ListDueTasks(ctx context.Context, workspaceID string, cutoff time.Time) ([]DueTask, error)
 	ListDueReminders(ctx context.Context, workspaceID string, now time.Time) ([]DueReminder, error)
 	MarkReminderSent(ctx context.Context, reminderID string) error
-	CancelTaskReminders(ctx context.Context, taskID string) error
+	CancelTaskReminders(ctx context.Context, workspaceID, taskID string) error
 }
 
 type notificationRow struct {
@@ -170,8 +170,8 @@ func (r *GormRepository) ListDueReminders(ctx context.Context, workspaceID strin
 			COALESCE(t.assignee_id, t.created_by, s.created_by) AS owner_user_id,
 			COALESCE(t.status, '') AS task_status
 		`).
-		Joins("LEFT JOIN tasks t ON r.target_type = 'task' AND t.id = r.target_id").
-		Joins("LEFT JOIN schedules s ON r.target_type = 'schedule' AND s.id = r.target_id").
+		Joins("LEFT JOIN tasks t ON r.target_type = 'task' AND t.id = r.target_id AND t.workspace_id = r.workspace_id").
+		Joins("LEFT JOIN schedules s ON r.target_type = 'schedule' AND s.id = r.target_id AND s.workspace_id = r.workspace_id").
 		Where("r.delivery_status = 'pending' AND r.remind_at <= ?", now.UTC())
 	if workspaceID != "" {
 		q = q.Where("r.workspace_id = ?", workspaceID)
@@ -191,11 +191,14 @@ func (r *GormRepository) MarkReminderSent(ctx context.Context, reminderID string
 		}).Error
 }
 
-func (r *GormRepository) CancelTaskReminders(ctx context.Context, taskID string) error {
-	err := r.db.WithContext(ctx).
+func (r *GormRepository) CancelTaskReminders(ctx context.Context, workspaceID, taskID string) error {
+	q := r.db.WithContext(ctx).
 		Table("reminders").
-		Where("target_type = 'task' AND target_id = ? AND delivery_status = 'pending'", taskID).
-		Update("delivery_status", "cancelled").Error
+		Where("target_type = 'task' AND target_id = ? AND delivery_status = 'pending'", taskID)
+	if workspaceID != "" {
+		q = q.Where("workspace_id = ?", workspaceID)
+	}
+	err := q.Update("delivery_status", "cancelled").Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}
