@@ -36,52 +36,30 @@ Jangan hanya meninggalkan informasi penting dalam chat AI.
 Tulis fakta/hasil uji aktual; bedakan usulan, mock, eksperimen dan fitur terintegrasi.
 Bila tidak dapat push/merge memori, laporkan path/branch/PR dan status belum sinkron.
 
-## Publikasi memori otomatis — wajib setelah pekerjaan bermakna
+## Publikasi langsung ke main (tanpa PR) — diperbarui 25 November 2026
 
-Andika mengizinkan alur ini pada 20 November 2026. Tanpa menunggu perintah
-commit/push tambahan, AI wajib menuntaskan publikasi catatan rutin milik sesi sendiri
-ke repository coora-knowledge setelah perubahan bermakna, hasil uji, keputusan atau handoff.
-Otomatisasi ini khusus memori knowledge; tidak mengizinkan push kode produk tanpa konteks tugas.
+Berdasarkan izin Andika pada **25 November 2026**, **AI tidak perlu membuat Pull Request (PR)** untuk perubahan di `coora-backend` maupun catatan memori di `coora-knowledge`. Langsung commit dan push ke `main` setelah pemeriksaan lokal lulus.
 
-1. Gunakan worktree/branch knowledge unik sesuai area; baca protokol memori terlebih dahulu.
-2. Buat catatan Markdown unik melalui tools/new_memory.py; tulis bukti, status, sumber,
-   commit/PR kode bila ada, keterbatasan dan handoff. Jangan membuat catatan kosong/berulang.
-3. Periksa diff dan staged files agar hanya berkas sesi sendiri yang masuk; jangan ikut
-   mengirim secret, data pribadi, pekerjaan orang lain, PDF atau dokumen inti tanpa izin terkait.
-   Jalankan tools/check_vault.py; jika lulus, stage path eksplisit dan buat commit deskriptif.
-4. Fetch origin, sinkronkan branch dengan origin/main tanpa force-push, validasi ulang jika
-   isi berubah, lalu push branch knowledge. Buat atau gunakan PR sesi itu ke main dan
-   tunggu pemeriksaan wajib pada head commit terbaru.
-5. Untuk PR yang hanya berisi catatan rutin sendiri, tanpa konflik/keputusan terbuka/review
-   wajib yang belum terpenuhi, gabungkan melalui PR normal setelah pemeriksaan berhasil.
-   Gunakan gh pr merge --squash --match-head-commit SHA_TERUJI; verifikasi state MERGED
-   dan commit tercantum pada origin/main. Jangan menyatakan terkirim ke main hanya karena push.
-6. Laporkan path catatan, branch, commit dan URL PR beserta status aktual:
-   lokal saja, pushed/PR pending, atau merged ke main.
+- **Untuk kode di `coora-backend`:**
+  1. Tarik pembaruan terbaru terlebih dahulu (`git fetch origin && git pull --rebase origin main`).
+  2. Jalankan pemeriksaan relevan (`make check` / `go test ./...` atau verifikasi yang sesuai).
+  3. Stage berkas tugas sendiri (jangan menyertakan secret atau `.env`), commit deskriptif, lalu `git push origin main`.
+  4. Jika push ditolak karena ada commit baru di `origin/main`, lakukan `git pull --rebase origin main`, uji ulang bila perlu, lalu `git push origin main`.
+- **Untuk catatan memori di `coora-knowledge`:**
+  1. Gunakan worktree/branch unik `memory/backend/<id-unik>` bila memakai `tools/new_memory.py --area backend --title "Judul catatan"`.
+  2. Periksa `git diff` dan jalankan `tools/check_vault.py`.
+  3. `git fetch origin`, `git rebase origin/main`, validasi ulang bila isi berubah, lalu **langsung push ke `main`** (`git push origin HEAD:main`) tanpa membuat PR.
+  4. Verifikasi commit sudah tercantum di `origin/main` dan laporkan path catatan + commit SHA + status aktual.
 
-PRD/TRD, scope lintas domain, AGENTS.md dan dokumen inti bukan catatan rutin yang boleh
-langsung digabung otomatis. Izin khusus Andika dan koordinasi/review tetap berlaku.
-Jangan push langsung ke main, memakai --admin, melemahkan proteksi, force-push, reset/stash
-pekerjaan orang lain atau menyelesaikan konflik makna dengan overwrite.
-Jika akses/network/auth/tool/CI/review menghalangi, simpan kemajuan, laporkan kendala
-serta langkah selanjutnya; jangan mengarang sukses atau mengulang tanpa batas.
-Git, Python dan akses GitHub harus tersedia; gunakan gh yang sudah login untuk PR,
-atau konektor GitHub yang setara. Tetap patuhi sandbox dan persetujuan environment AI.
-Instruksi ini bekerja ketika AI menjalankan tugas, bukan daemon pengunggah semua edit Obsidian.
-tools/auto_sync.py tetap hanya mengambil pembaruan; AI lain harus membaca ulang memori terbaru.
+PRD/TRD, scope lintas domain, `AGENTS.md` dan dokumen inti tidak boleh diubah sepihak tanpa koordinasi/izin Andika.
+Tetap dilarang: force-push (`--force`), menghapus branch `main`, reset/stash pekerjaan orang lain, atau menyelesaikan konflik makna dengan overwrite.
+Jika akses/network/konflik menghalangi, simpan kemajuan, laporkan kendala serta langkah selanjutnya; jangan mengarang sukses.
+`tools/auto_sync.py` tetap hanya mengambil pembaruan; AI lain harus selalu menarik/membaca ulang `origin/main` terbaru.
 
 ## Hindari tabrakan frontend/backend
 
-Gunakan worktree dan branch knowledge sendiri per agen/sesi:
-memory/backend/<id-unik>. Jangan berbagi working tree penulis antaragen.
-Gunakan tools/new_memory.py --area backend --title "Judul catatan"
-dari worktree knowledge; file baru masuk Memori/backend/ dengan timestamp+UUID.
-Jangan otomatis menulis ulang Coora - Memori Proyek.md, PRD.md, TRD.md,
-indeks pusat, atau catatan sesi agen lain. Perubahan inti perlu koordinasi
-dan PR terpisah setelah membaca kedua area.
-Fetch sebelum kerja, jalankan tools/check_vault.py, lalu commit file sendiri dan buat PR.
-Perubahan rutin tidak perlu approval Andika. Ikuti protokol merge/rebase;
-jangan force-push, reset perubahan orang lain, atau menyelesaikan konflik dengan overwrite.
+Di `coora-knowledge`, gunakan file catatan unik di `Memori/backend/` lewat `tools/new_memory.py --area backend --title "Judul catatan"` (dari worktree/branch `memory/backend/<id-unik>` sebelum `git push origin HEAD:main`). Jangan otomatis menulis ulang `Coora - Memori Proyek.md`, `PRD.md`, `TRD.md`, indeks pusat, atau catatan sesi agen lain tanpa koordinasi.
+Fetch dan `pull --rebase` sebelum push ke `main`; jangan force-push, reset perubahan orang lain, atau menyelesaikan konflik dengan overwrite.
 Nama unik mencegah bentrok path; konflik keputusan tetap harus dibahas.
 
 ## Acuan produk dan batas kerja
