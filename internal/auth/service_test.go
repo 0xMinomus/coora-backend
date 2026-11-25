@@ -24,6 +24,7 @@ type memAuthRepo struct {
 	bySub          map[string]string
 	tokens         map[string]RefreshTokenRecord
 	codes          map[string]GoogleLoginCodeRecord
+	usedNonces     map[string]bool
 	soleOwnerUsers map[string]bool
 }
 
@@ -34,6 +35,7 @@ func newMemAuthRepo() *memAuthRepo {
 		bySub:          make(map[string]string),
 		tokens:         make(map[string]RefreshTokenRecord),
 		codes:          make(map[string]GoogleLoginCodeRecord),
+		usedNonces:     make(map[string]bool),
 		soleOwnerUsers: make(map[string]bool),
 	}
 }
@@ -68,11 +70,22 @@ func (m *memAuthRepo) UpsertGoogleUser(_ context.Context, googleSub, email, disp
 	}
 	if id, ok := m.byEmail[email]; ok {
 		u := m.users[id]
+		wasNoSub := u.GoogleSub == nil || *u.GoogleSub == ""
 		sub := googleSub
 		u.GoogleSub = &sub
 		u.AuthProvider = "google"
+		u.PasswordHash = ""
 		m.users[id] = u
 		m.bySub[googleSub] = id
+		if wasNoSub {
+			now := time.Now().UTC()
+			for k, rec := range m.tokens {
+				if rec.UserID == id && rec.RevokedAt == nil {
+					rec.RevokedAt = &now
+					m.tokens[k] = rec
+				}
+			}
+		}
 		return u, nil
 	}
 	now := time.Now().UTC()
@@ -225,6 +238,23 @@ func (m *memAuthRepo) ConsumeGoogleLoginCode(_ context.Context, codeHash string)
 	return m.users[rec.UserID], nil
 }
 
+func (m *memAuthRepo) ConsumeOAuthStateNonce(_ context.Context, nonceHash string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.usedNonces[nonceHash] {
+		return false, nil
+	}
+	m.usedNonces[nonceHash] = true
+	return true, nil
+}
+
+func (m *memAuthRepo) IsUserActive(_ context.Context, id string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[id]
+	return ok && u.DeletedAt == nil, nil
+}
+
 func TestAuthLifecycleAndHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := newMemAuthRepo()
@@ -343,6 +373,7 @@ func TestGoogleLoginFlowsAndPasswordDisabled(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"iss":            "https://accounts.google.com",
 				"sub":            "google-sub-123",
 				"aud":            "google-client-id",
 				"email":          "student@univ.ac.id",
@@ -532,5 +563,148 @@ func TestDeleteAccountAndSoleOwnerGuard(t *testing.T) {
 	// Same email can register fresh again after deletion
 	if _, err := svc.Register(context.Background(), "delete-me@example.com", "StrongPass123!", "User A Rejoined"); err != nil {
 		t.Fatalf("expected deleted email to be reusable for fresh signup, got %v", err)
+	}
+}
+
+func TestSecurityRegressionAuthHardening(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mockGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "mock-access",
+				"id_token":     "valid-id-token",
+			})
+		case "/tokeninfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"iss":            "https://accounts.google.com",
+				"sub":            "victim-google-sub",
+				"aud":            "google-client-id",
+				"email":          "victim@gmail.com",
+				"email_verified": true,
+				"name":           "Victim",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockGoogle.Close()
+
+	repo := newMemAuthRepo()
+	tm := NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	svc := NewServiceWithOptions(repo, tm, true, GoogleConfig{
+		ClientID:        "google-client-id",
+		ClientSecret:    "google-client-secret",
+		RedirectURL:     "http://localhost:8080/auth/google/callback",
+		StateSecret:     []byte("state-secret-key"),
+		SuccessRedirect: "http://localhost:3000/auth/callback",
+		AllowedOrigins:  []string{"http://localhost:3000"},
+		AuthBaseURL:     mockGoogle.URL + "/auth",
+		TokenURL:        mockGoogle.URL + "/token",
+		TokenInfoURL:    mockGoogle.URL + "/tokeninfo",
+	})
+	h := NewHandler(svc)
+	activeAuth := NewActiveAuth(tm, repo)
+	h.SetPostDeleteHook(activeAuth.Invalidate)
+
+	r := gin.New()
+	h.RegisterRoutes(r.Group("/api/v1"), activeAuth.RequireAuth())
+
+	// BE-09: >72 byte password returns 400 validation_error, not 500
+	longPw := strings.Repeat("a", 80)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(`{"email":"long@example.com","password":"`+longPw+`","display_name":"Long"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >72 byte password, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// BE-01: Pre-account takeover mitigated when victim logs in with Google
+	attackerRes, err := svc.Register(context.Background(), "victim@gmail.com", "AttackerPass123!", "Attacker")
+	if err != nil {
+		t.Fatalf("attacker pre-register: %v", err)
+	}
+	if _, err := svc.LoginWithGoogleIDToken(context.Background(), "valid-id-token"); err != nil {
+		t.Fatalf("victim google login: %v", err)
+	}
+	// Password login and old attacker refresh token must now both fail
+	if _, err := svc.Login(context.Background(), "victim@gmail.com", "AttackerPass123!"); err == nil {
+		t.Fatal("expected password login to be disabled after Google merge")
+	}
+	if _, err := svc.Refresh(context.Background(), attackerRes.RefreshToken); err == nil {
+		t.Fatal("expected pre-merge refresh token to be revoked after Google login")
+	}
+
+	// BE-05: /auth/google/start sets cookie binding; missing cookie rejected, replay rejected
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/start", nil))
+	if w.Code != http.StatusFound {
+		t.Fatalf("expected 302 from /auth/google/start, got %d", w.Code)
+	}
+	cookies := w.Result().Cookies()
+	var loginCookie *http.Cookie
+	for _, ck := range cookies {
+		if ck.Name == oauthLoginCookieName {
+			loginCookie = ck
+		}
+	}
+	if loginCookie == nil || !loginCookie.HttpOnly {
+		t.Fatalf("expected HttpOnly %s cookie", oauthLoginCookieName)
+	}
+	u, _ := url.Parse(w.Header().Get("Location"))
+	state := u.Query().Get("state")
+
+	// Callback without cookie -> 400 (Login CSRF blocked)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/callback?code=c1&state="+url.QueryEscape(state), nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when login cookie is missing, got %d", w.Code)
+	}
+
+	// Callback with matching cookie -> 302 redirect, second replay -> 400
+	w = httptest.NewRecorder()
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/callback?code=c1&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(loginCookie)
+	r.ServeHTTP(w, cbReq)
+	if w.Code != http.StatusFound {
+		t.Fatalf("expected 302 with matching login cookie, got %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	cbReq2 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/callback?code=c1&state="+url.QueryEscape(state), nil)
+	cbReq2.AddCookie(loginCookie)
+	r.ServeHTTP(w, cbReq2)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 replaying single-use OAuth state, got %d", w.Code)
+	}
+
+	// Hardening: unsafe avatar_url rejected
+	victimRes, err := svc.LoginWithGoogleIDToken(context.Background(), "valid-id-token")
+	if err != nil {
+		t.Fatalf("victim login: %v", err)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString(`{"avatar_url":"javascript:alert(1)"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for javascript: avatar_url, got %d", w.Code)
+	}
+
+	// BE-03: Deleted user's existing JWT is rejected immediately by ActiveAuth middleware
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 delete account, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on existing JWT immediately after account deletion, got %d", w.Code)
 	}
 }

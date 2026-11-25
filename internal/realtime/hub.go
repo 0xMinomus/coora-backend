@@ -177,6 +177,54 @@ func (h *Hub) onlineUsersLocked(workspaceID string) []string {
 	return out
 }
 
+func (h *Hub) evictClients(targets []*client) {
+	for _, c := range targets {
+		h.Unregister(c)
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+	}
+}
+
+// EvictUser disconnects all live WebSocket sessions for a user inside a workspace (BE-03).
+func (h *Hub) EvictUser(workspaceID, userID string) {
+	h.mu.RLock()
+	var targets []*client
+	for c := range h.workspaces[workspaceID] {
+		if c.userID == userID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	h.evictClients(targets)
+}
+
+// EvictWorkspace disconnects all live WebSocket sessions in a workspace.
+func (h *Hub) EvictWorkspace(workspaceID string) {
+	h.mu.RLock()
+	var targets []*client
+	for c := range h.workspaces[workspaceID] {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+	h.evictClients(targets)
+}
+
+// EvictAllForUser disconnects all live WebSocket sessions for a deleted user across all workspaces.
+func (h *Hub) EvictAllForUser(userID string) {
+	h.mu.RLock()
+	var targets []*client
+	for _, peers := range h.workspaces {
+		for c := range peers {
+			if c.userID == userID {
+				targets = append(targets, c)
+			}
+		}
+	}
+	h.mu.RUnlock()
+	h.evictClients(targets)
+}
+
 func (h *Hub) ServeClient(c *client) {
 	defer func() {
 		h.Unregister(c)

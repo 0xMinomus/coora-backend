@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
 	"github.com/0xMinomus/coora-backend/internal/httputil"
@@ -15,7 +16,7 @@ import (
 
 // LifecycleHook reacts to task status/deadline/assignee changes (e.g., cancelling reminders or notifying assignees).
 type LifecycleHook interface {
-	OnTaskCompletedOrDeadlineChanged(ctx context.Context, taskID string)
+	OnTaskCompletedOrDeadlineChanged(ctx context.Context, workspaceID, taskID string)
 	OnTaskAssigned(ctx context.Context, t Task, actorID string)
 }
 
@@ -96,8 +97,16 @@ func (h *Handler) createTask(c *gin.Context) {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
 		return
 	}
-	if strings.TrimSpace(req.Title) == "" {
-		httputil.BadRequest(c, "validation_error", "title is required")
+	if strings.TrimSpace(req.Title) == "" || utf8.RuneCountInString(strings.TrimSpace(req.Title)) > 200 {
+		httputil.BadRequest(c, "validation_error", "title must be 1..200 characters")
+		return
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(req.Description)) > 10000 {
+		httputil.BadRequest(c, "validation_error", "description exceeds 10000 characters")
+		return
+	}
+	if len(req.Labels) > 20 {
+		httputil.BadRequest(c, "validation_error", "too many labels (max 20)")
 		return
 	}
 	if req.Status == "" {
@@ -174,8 +183,16 @@ func (h *Handler) updateTask(c *gin.Context) {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
 		return
 	}
-	if req.Title != nil && strings.TrimSpace(*req.Title) == "" {
-		httputil.BadRequest(c, "validation_error", "title cannot be empty")
+	if req.Title != nil && (strings.TrimSpace(*req.Title) == "" || utf8.RuneCountInString(strings.TrimSpace(*req.Title)) > 200) {
+		httputil.BadRequest(c, "validation_error", "title must be 1..200 characters")
+		return
+	}
+	if req.Description != nil && utf8.RuneCountInString(strings.TrimSpace(*req.Description)) > 10000 {
+		httputil.BadRequest(c, "validation_error", "description exceeds 10000 characters")
+		return
+	}
+	if len(req.Labels) > 20 {
+		httputil.BadRequest(c, "validation_error", "too many labels (max 20)")
 		return
 	}
 	if req.Status != nil && !IsValidStatus(*req.Status) {
@@ -227,7 +244,7 @@ func (h *Handler) updateTask(c *gin.Context) {
 
 	if h.hook != nil {
 		if updated.Status == StatusCompleted || req.DueAt != nil || req.ClearDueAt {
-			h.hook.OnTaskCompletedOrDeadlineChanged(c.Request.Context(), updated.ID)
+			h.hook.OnTaskCompletedOrDeadlineChanged(c.Request.Context(), wsID, updated.ID)
 		}
 		if req.AssigneeID != nil && *req.AssigneeID != "" {
 			h.hook.OnTaskAssigned(c.Request.Context(), updated, auth.UserID(c))

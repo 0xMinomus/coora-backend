@@ -1,0 +1,35 @@
+-- Single-use OAuth state nonces and Row Level Security (RLS) defense-in-depth across all public tables.
+
+CREATE TABLE IF NOT EXISTS oauth_used_nonces (
+    nonce_hash TEXT PRIMARY KEY,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_used_nonces_expires ON oauth_used_nonces(expires_at);
+
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE refresh_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE google_login_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE oauth_connections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE oauth_used_nonces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspaces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE task_checkins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat_voice_notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE schedules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE schedule_availabilities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reminders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE google_file_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE voice_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE voice_participants ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    IF to_regclass('public.schema_migrations') IS NOT NULL THEN
+        EXECUTE 'ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY';
+    END IF;
+END $$;

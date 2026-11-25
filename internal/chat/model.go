@@ -8,16 +8,22 @@ import (
 )
 
 const (
-	MaxVoiceNoteBytes      = 5 << 20 // 5 MiB per voice note
-	MaxVoiceNoteDurationMs = 600000  // 10 minutes
+	MaxVoiceNoteBytes          = 5 << 20  // 5 MiB per voice note
+	MaxVoiceNoteDurationMs     = 600000   // 10 minutes
+	MaxWorkspaceVoiceNoteCount = 100      // max stored voice notes per workspace
+	MaxWorkspaceVoiceNoteBytes = 50 << 20 // 50 MiB total stored voice notes per workspace
+	MaxMessageContentRunes     = 4000
+	MaxChannelRunes            = 64
 )
 
 var (
-	ErrMessageNotFound   = errors.New("message not found")
-	ErrVoiceNoteNotFound = errors.New("voice note not found")
-	ErrForbidden         = errors.New("forbidden")
-	ErrInvalidAudio      = errors.New("unsupported or empty audio file")
-	ErrAudioTooLarge     = errors.New("voice note exceeds maximum size of 5 MiB")
+	ErrMessageNotFound        = errors.New("message not found")
+	ErrVoiceNoteNotFound      = errors.New("voice note not found")
+	ErrReplyTargetNotFound    = errors.New("reply target message not found in workspace")
+	ErrVoiceNoteQuotaExceeded = errors.New("workspace voice note storage quota exceeded")
+	ErrForbidden              = errors.New("forbidden")
+	ErrInvalidAudio           = errors.New("unsupported or empty audio file")
+	ErrAudioTooLarge          = errors.New("voice note exceeds maximum size of 5 MiB")
 )
 
 type Message struct {
@@ -75,29 +81,59 @@ func VoiceNoteDownloadURL(workspaceID, voiceNoteID string) string {
 	return "/api/v1/workspaces/" + workspaceID + "/voice-notes/" + voiceNoteID
 }
 
-// NormalizeAudioMIME validates and normalizes browser-recorded audio MIME types (stripping codecs parameters).
+// NormalizeAudioMIME validates and normalizes browser-recorded audio MIME types (stripping codecs parameters)
+// and verifies magic bytes match the claimed audio container format.
 func NormalizeAudioMIME(raw string, data []byte) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
 	base := strings.ToLower(strings.TrimSpace(strings.SplitN(raw, ";", 2)[0]))
+	sniffed, sniffOK := sniffAudioMagic(data)
 	switch base {
-	case "audio/webm", "video/webm":
-		return "audio/webm", true
-	case "audio/ogg":
-		return "audio/ogg", true
-	case "audio/mp4", "video/mp4", "audio/m4a", "audio/x-m4a":
-		return "audio/mp4", true
-	case "audio/mpeg", "audio/mp3":
-		return "audio/mpeg", true
-	case "audio/wav", "audio/x-wav", "audio/wave":
-		return "audio/wav", true
-	case "audio/aac":
-		return "audio/aac", true
-	case "audio/flac":
-		return "audio/flac", true
 	case "", "application/octet-stream":
-		return sniffAudioMagic(data)
+		return sniffed, sniffOK
+	case "audio/webm", "video/webm":
+		if sniffOK && sniffed == "audio/webm" {
+			return "audio/webm", true
+		}
+		return "", false
+	case "audio/ogg":
+		if sniffOK && sniffed == "audio/ogg" {
+			return "audio/ogg", true
+		}
+		return "", false
+	case "audio/mp4", "video/mp4", "audio/m4a", "audio/x-m4a":
+		if sniffOK && sniffed == "audio/mp4" {
+			return "audio/mp4", true
+		}
+		return "", false
+	case "audio/mpeg", "audio/mp3":
+		if sniffOK && sniffed == "audio/mpeg" {
+			return "audio/mpeg", true
+		}
+		return "", false
+	case "audio/wav", "audio/x-wav", "audio/wave":
+		if sniffOK && sniffed == "audio/wav" {
+			return "audio/wav", true
+		}
+		return "", false
+	case "audio/aac":
+		if (sniffOK && sniffed == "audio/mp4") || isADTSFrame(data) {
+			return "audio/aac", true
+		}
+		return "", false
+	case "audio/flac":
+		if sniffOK && sniffed == "audio/flac" {
+			return "audio/flac", true
+		}
+		return "", false
 	default:
 		return "", false
 	}
+}
+
+func isADTSFrame(data []byte) bool {
+	return len(data) >= 2 && data[0] == 0xff && (data[1]&0xf6) == 0xf0
 }
 
 func sniffAudioMagic(data []byte) (string, bool) {

@@ -78,6 +78,18 @@ func (m *memChatRepo) CreateMessage(_ context.Context, in CreateInput) (Message,
 		ReplyToID:   in.ReplyToID,
 		CreatedAt:   time.Now().UTC(),
 	}
+	if in.ReplyToID != nil && *in.ReplyToID != "" {
+		found := false
+		for _, existing := range m.msgs {
+			if existing.WorkspaceID == in.WorkspaceID && existing.ID == *in.ReplyToID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return Message{}, ErrReplyTargetNotFound
+		}
+	}
 	if msgType == "voice_note" {
 		if in.VoiceNoteID == nil {
 			return Message{}, ErrVoiceNoteNotFound
@@ -359,5 +371,34 @@ func TestChatVoiceNotesUploadSendAndStream(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after voice note cleanup, got %d", w.Code)
+	}
+
+	// 6. BE-06: spoofed MIME header with HTML/non-audio magic bytes -> 400
+	spoofBuf, spoofCT := newAudioMultipart(t, "audio", "evil.webm", "audio/webm", []byte("<script>alert(1)</script>"), nil)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/voice-notes", spoofBuf)
+	req.Header.Set("Content-Type", spoofCT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for MIME-spoofed audio upload, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 7. BE-08: cross-workspace reply_to_id oracle blocked -> 404
+	otherWS := uuid.NewString()
+	_, _ = repo.Create(context.Background(), otherWS, "general", actorID, "secret", nil)
+	var otherID string
+	for _, m := range repo.msgs {
+		if m.WorkspaceID == otherWS {
+			otherID = m.ID
+		}
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages", bytes.NewBufferString(`{"content":"hi","reply_to_id":"`+otherID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-workspace reply_to_id, got %d: %s", w.Code, w.Body.String())
 	}
 }

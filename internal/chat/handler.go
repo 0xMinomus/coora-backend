@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
 	"github.com/0xMinomus/coora-backend/internal/httputil"
@@ -106,6 +107,12 @@ func (h *Handler) createMessage(c *gin.Context) {
 		return
 	}
 
+	if utf8.RuneCountInString(strings.TrimSpace(req.Channel)) > MaxChannelRunes ||
+		utf8.RuneCountInString(strings.TrimSpace(req.Content)) > MaxMessageContentRunes {
+		httputil.BadRequest(c, "validation_error", "channel or content exceeds maximum length")
+		return
+	}
+
 	wsID := c.Param("workspaceId")
 	userID := auth.UserID(c)
 	msg, err := h.repo.CreateMessage(c.Request.Context(), CreateInput{
@@ -120,6 +127,10 @@ func (h *Handler) createMessage(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, ErrVoiceNoteNotFound) {
 			httputil.NotFound(c, "not_found", "voice note not found in this workspace")
+			return
+		}
+		if errors.Is(err, ErrReplyTargetNotFound) {
+			httputil.NotFound(c, "not_found", "reply target message not found in this workspace")
 			return
 		}
 		httputil.InternalError(c, "failed to send message")
@@ -138,6 +149,10 @@ func (h *Handler) uploadVoiceNote(c *gin.Context) {
 	}
 	note, err := h.repo.CreateVoiceNote(c.Request.Context(), c.Param("workspaceId"), auth.UserID(c), mimeType, durationMs, data)
 	if err != nil {
+		if errors.Is(err, ErrVoiceNoteQuotaExceeded) {
+			httputil.Error(c, http.StatusRequestEntityTooLarge, "quota_exceeded", ErrVoiceNoteQuotaExceeded.Error(), nil)
+			return
+		}
 		httputil.InternalError(c, "failed to store voice note")
 		return
 	}
@@ -145,6 +160,12 @@ func (h *Handler) uploadVoiceNote(c *gin.Context) {
 }
 
 func (h *Handler) createVoiceNoteMessage(c *gin.Context) {
+	channel := strings.TrimSpace(c.PostForm("channel"))
+	content := strings.TrimSpace(c.PostForm("content"))
+	if utf8.RuneCountInString(channel) > MaxChannelRunes || utf8.RuneCountInString(content) > MaxMessageContentRunes {
+		httputil.BadRequest(c, "validation_error", "channel or content exceeds maximum length")
+		return
+	}
 	mimeType, durationMs, data, ok := h.readAndValidateAudio(c)
 	if !ok {
 		return
@@ -153,6 +174,10 @@ func (h *Handler) createVoiceNoteMessage(c *gin.Context) {
 	userID := auth.UserID(c)
 	note, err := h.repo.CreateVoiceNote(c.Request.Context(), wsID, userID, mimeType, durationMs, data)
 	if err != nil {
+		if errors.Is(err, ErrVoiceNoteQuotaExceeded) {
+			httputil.Error(c, http.StatusRequestEntityTooLarge, "quota_exceeded", ErrVoiceNoteQuotaExceeded.Error(), nil)
+			return
+		}
 		httputil.InternalError(c, "failed to store voice note")
 		return
 	}
@@ -163,14 +188,18 @@ func (h *Handler) createVoiceNoteMessage(c *gin.Context) {
 	}
 	msg, err := h.repo.CreateMessage(c.Request.Context(), CreateInput{
 		WorkspaceID: wsID,
-		Channel:     strings.TrimSpace(c.PostForm("channel")),
+		Channel:     channel,
 		SenderID:    userID,
 		MessageType: "voice_note",
-		Content:     strings.TrimSpace(c.PostForm("content")),
+		Content:     content,
 		VoiceNoteID: &note.ID,
 		ReplyToID:   replyTo,
 	})
 	if err != nil {
+		if errors.Is(err, ErrReplyTargetNotFound) {
+			httputil.NotFound(c, "not_found", "reply target message not found in this workspace")
+			return
+		}
 		httputil.InternalError(c, "failed to send voice note message")
 		return
 	}
@@ -273,6 +302,10 @@ func (h *Handler) updateMessage(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Content) == "" {
 		httputil.BadRequest(c, "validation_error", "content is required")
+		return
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(req.Content)) > MaxMessageContentRunes {
+		httputil.BadRequest(c, "validation_error", "content exceeds maximum length")
 		return
 	}
 	wsID := c.Param("workspaceId")

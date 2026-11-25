@@ -113,6 +113,23 @@ func (r *GormRepository) CreateMessage(ctx context.Context, in CreateInput) (Mes
 		ReplyToID:   in.ReplyToID,
 	}
 
+	if in.ReplyToID != nil && strings.TrimSpace(*in.ReplyToID) != "" {
+		replyID := strings.TrimSpace(*in.ReplyToID)
+		var replyCount int64
+		if err := r.db.WithContext(ctx).
+			Table("messages").
+			Where("workspace_id = ? AND id = ?", in.WorkspaceID, replyID).
+			Count(&replyCount).Error; err != nil {
+			return Message{}, err
+		}
+		if replyCount == 0 {
+			return Message{}, ErrReplyTargetNotFound
+		}
+		row.ReplyToID = &replyID
+	} else {
+		row.ReplyToID = nil
+	}
+
 	if msgType == "voice_note" {
 		if in.VoiceNoteID == nil || strings.TrimSpace(*in.VoiceNoteID) == "" {
 			return Message{}, ErrVoiceNoteNotFound
@@ -206,6 +223,31 @@ func (r *GormRepository) CreateVoiceNote(ctx context.Context, workspaceID, uploa
 	if durationMs > MaxVoiceNoteDurationMs {
 		durationMs = MaxVoiceNoteDurationMs
 	}
+
+	// Best-effort cleanup of orphaned voice notes older than 1 hour in this workspace.
+	_ = r.db.WithContext(ctx).Exec(
+		`DELETE FROM chat_voice_notes
+		 WHERE workspace_id = ?
+		   AND created_at < NOW() - INTERVAL '1 hour'
+		   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.voice_note_id = chat_voice_notes.id)`,
+		workspaceID,
+	).Error
+
+	var stats struct {
+		Cnt        int64 `gorm:"column:cnt"`
+		TotalBytes int64 `gorm:"column:total_bytes"`
+	}
+	if err := r.db.WithContext(ctx).
+		Table("chat_voice_notes").
+		Select("COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total_bytes").
+		Where("workspace_id = ?", workspaceID).
+		Scan(&stats).Error; err != nil {
+		return VoiceNote{}, err
+	}
+	if stats.Cnt >= MaxWorkspaceVoiceNoteCount || stats.TotalBytes+int64(len(data)) > MaxWorkspaceVoiceNoteBytes {
+		return VoiceNote{}, ErrVoiceNoteQuotaExceeded
+	}
+
 	row := voiceNoteRow{
 		WorkspaceID: workspaceID,
 		UploaderID:  uploaderID,

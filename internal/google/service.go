@@ -2,8 +2,11 @@ package google
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +27,7 @@ type ServiceConfig struct {
 	AuthBaseURL  string // default https://accounts.google.com/o/oauth2/v2/auth
 	OAuthBaseURL string // default https://oauth2.googleapis.com
 	APIBaseURL   string // default https://www.googleapis.com
+	UserInfoURL  string // default https://openidconnect.googleapis.com/v1/userinfo
 }
 
 type Service struct {
@@ -42,6 +46,9 @@ func NewService(cfg ServiceConfig, repo Repository) *Service {
 	if cfg.APIBaseURL == "" {
 		cfg.APIBaseURL = "https://www.googleapis.com"
 	}
+	if cfg.UserInfoURL == "" {
+		cfg.UserInfoURL = "https://openidconnect.googleapis.com/v1/userinfo"
+	}
 	return &Service{
 		cfg:  cfg,
 		repo: repo,
@@ -53,7 +60,17 @@ func (s *Service) Configured() bool {
 	return s.cfg.ClientID != "" && s.cfg.ClientSecret != ""
 }
 
+func hashOpaque(v string) string {
+	sum := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(sum[:])
+}
+
 func (s *Service) BuildAuthURL(userID string) (string, error) {
+	return s.BuildAuthURLWithBinding(context.Background(), userID, "")
+}
+
+// BuildAuthURLWithBinding builds a signed Google Drive OAuth URL optionally bound to a browser session cookie hash.
+func (s *Service) BuildAuthURLWithBinding(ctx context.Context, userID, cookieHash string) (string, error) {
 	if !s.Configured() {
 		return "", ErrNotConfigured
 	}
@@ -62,7 +79,7 @@ func (s *Service) BuildAuthURL(userID string) (string, error) {
 		return "", err
 	}
 	exp := time.Now().UTC().Add(10 * time.Minute).Unix()
-	payload := fmt.Sprintf("%s|%d|%s", userID, exp, base64.RawURLEncoding.EncodeToString(nonce))
+	payload := fmt.Sprintf("%s|%d|%s|%s", userID, exp, base64.RawURLEncoding.EncodeToString(nonce), cookieHash)
 	state := signState(s.cfg.StateSecret, payload)
 
 	q := url.Values{
@@ -74,10 +91,18 @@ func (s *Service) BuildAuthURL(userID string) (string, error) {
 		"prompt":        {"consent"},
 		"state":         {state},
 	}
+	if email, provider, err := s.repo.GetUserLoginIdentity(ctx, userID); err == nil && provider == "google" && email != "" && !strings.HasSuffix(strings.ToLower(email), "@coora.invalid") {
+		q.Set("login_hint", email)
+	}
 	return s.cfg.AuthBaseURL + "?" + q.Encode(), nil
 }
 
 func (s *Service) HandleCallback(ctx context.Context, code, state string) (string, error) {
+	return s.HandleCallbackWithBinding(ctx, code, state, "")
+}
+
+// HandleCallbackWithBinding verifies HMAC state, single-use nonce, optional session cookie binding, and Google account ownership (BE-02).
+func (s *Service) HandleCallbackWithBinding(ctx context.Context, code, state, cookieSecret string) (string, error) {
 	if !s.Configured() {
 		return "", ErrNotConfigured
 	}
@@ -86,13 +111,25 @@ func (s *Service) HandleCallback(ctx context.Context, code, state string) (strin
 		return "", errors.New("invalid OAuth state signature")
 	}
 	parts := strings.Split(payload, "|")
-	if len(parts) != 3 {
+	if len(parts) != 4 {
 		return "", errors.New("malformed OAuth state payload")
 	}
 	userID := parts[0]
 	expUnix, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || time.Now().UTC().Unix() > expUnix {
 		return "", errors.New("expired OAuth state")
+	}
+	if parts[3] != "" {
+		if cookieSecret == "" || !hmac.Equal([]byte(parts[3]), []byte(hashOpaque(cookieSecret))) {
+			return "", errors.New("OAuth browser session mismatch")
+		}
+	}
+	fresh, err := s.repo.ConsumeOAuthStateNonce(ctx, hashOpaque("drive:"+parts[2]), time.Unix(expUnix, 0).UTC())
+	if err != nil {
+		return "", err
+	}
+	if !fresh {
+		return "", errors.New("OAuth state already consumed")
 	}
 
 	var tokenResp struct {
@@ -112,6 +149,11 @@ func (s *Service) HandleCallback(ctx context.Context, code, state string) (strin
 	}
 
 	email := s.fetchEmail(ctx, tokenResp.AccessToken)
+	if ownerEmail, provider, idErr := s.repo.GetUserLoginIdentity(ctx, userID); idErr == nil && provider == "google" && ownerEmail != "" && !strings.HasSuffix(strings.ToLower(ownerEmail), "@coora.invalid") {
+		if email == "" || !strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(ownerEmail)) {
+			return "", ErrGoogleEmailMismatch
+		}
+	}
 	refreshEnc, err := encryptToken(s.cfg.TokenEncKey, tokenResp.RefreshToken)
 	if err != nil {
 		return "", err
@@ -250,7 +292,14 @@ func (s *Service) ListFiles(ctx context.Context, workspaceID string) ([]FileLink
 	return s.repo.ListFileLinks(ctx, workspaceID)
 }
 
-func (s *Service) DeleteFileLink(ctx context.Context, workspaceID, linkID string) error {
+func (s *Service) DeleteFileLink(ctx context.Context, workspaceID, linkID, actorUserID, actorRole string) error {
+	link, err := s.repo.GetFileLink(ctx, workspaceID, linkID)
+	if err != nil {
+		return err
+	}
+	if actorRole != "owner" && link.OwnerUserID != actorUserID {
+		return ErrForbidden
+	}
 	return s.repo.DeleteFileLink(ctx, workspaceID, linkID)
 }
 
@@ -343,7 +392,7 @@ func (s *Service) googleJSON(ctx context.Context, token, method, endpoint string
 }
 
 func (s *Service) fetchEmail(ctx context.Context, accessToken string) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://openidconnect.googleapis.com/v1/userinfo", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.UserInfoURL, nil)
 	if err != nil {
 		return ""
 	}

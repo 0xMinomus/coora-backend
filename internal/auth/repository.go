@@ -25,6 +25,8 @@ type Repository interface {
 
 	SaveGoogleLoginCode(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
 	ConsumeGoogleLoginCode(ctx context.Context, codeHash string) (User, error)
+	ConsumeOAuthStateNonce(ctx context.Context, nonceHash string, expiresAt time.Time) (bool, error)
+	IsUserActive(ctx context.Context, id string) (bool, error)
 }
 
 type userRow struct {
@@ -131,18 +133,31 @@ func (r *GormRepository) UpsertGoogleUser(ctx context.Context, googleSub, email,
 	}
 
 	if existing.ID != "" {
-		updates := map[string]any{
-			"google_sub":    googleSub,
-			"auth_provider": "google",
-			"updated_at":    gorm.Expr("NOW()"),
-		}
-		if existing.DisplayName == "" && name != "" {
-			updates["display_name"] = name
-		}
-		if avatarURL != "" && existing.AvatarURL == "" {
-			updates["avatar_url"] = avatarURL
-		}
-		if err := r.db.WithContext(ctx).Model(&userRow{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+		err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			updates := map[string]any{
+				"google_sub":    googleSub,
+				"auth_provider": "google",
+				"password_hash": "",
+				"updated_at":    gorm.Expr("NOW()"),
+			}
+			if existing.DisplayName == "" && name != "" {
+				updates["display_name"] = name
+			}
+			if avatarURL != "" && existing.AvatarURL == "" {
+				updates["avatar_url"] = avatarURL
+			}
+			if err := tx.Model(&userRow{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+				return err
+			}
+			// Revoke pre-existing refresh tokens when migrating a legacy/unverified password account to Google Sign-In (BE-01).
+			if existing.GoogleSub == nil || *existing.GoogleSub == "" {
+				if err := tx.Exec(`UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`, existing.ID).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			return User{}, err
 		}
 		return r.GetUserByID(ctx, existing.ID)
@@ -267,6 +282,7 @@ func (r *GormRepository) DeleteAccount(ctx context.Context, id string) error {
 			{"DELETE FROM notifications WHERE user_id = ?", []any{id}},
 			{"DELETE FROM oauth_connections WHERE user_id = ?", []any{id}},
 			{"DELETE FROM google_login_codes WHERE user_id = ?", []any{id}},
+			{"UPDATE invitations SET revoked_at = NOW() WHERE created_by = ? AND revoked_at IS NULL", []any{id}},
 			{"UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL", []any{id}},
 			{"UPDATE tasks SET assignee_id = NULL WHERE assignee_id = ?", []any{id}},
 		}
@@ -364,4 +380,22 @@ func (r *GormRepository) ConsumeGoogleLoginCode(ctx context.Context, codeHash st
 		return User{}, err
 	}
 	return r.GetUserByID(ctx, userID)
+}
+
+func (r *GormRepository) ConsumeOAuthStateNonce(ctx context.Context, nonceHash string, expiresAt time.Time) (bool, error) {
+	_ = r.db.WithContext(ctx).Exec(`DELETE FROM oauth_used_nonces WHERE expires_at < NOW()`).Error
+	res := r.db.WithContext(ctx).Exec(
+		`INSERT INTO oauth_used_nonces (nonce_hash, expires_at) VALUES (?, ?) ON CONFLICT (nonce_hash) DO NOTHING`,
+		nonceHash, expiresAt.UTC(),
+	)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+func (r *GormRepository) IsUserActive(ctx context.Context, id string) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&userRow{}).Where("id = ? AND deleted_at IS NULL", id).Count(&count).Error
+	return count > 0, err
 }

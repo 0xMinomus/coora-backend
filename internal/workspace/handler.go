@@ -12,11 +12,19 @@ import (
 )
 
 type Handler struct {
-	repo Repository
+	repo           Repository
+	evictUser      func(workspaceID, userID string)
+	evictWorkspace func(workspaceID string)
 }
 
 func NewHandler(repo Repository) *Handler {
 	return &Handler{repo: repo}
+}
+
+// SetEvictHooks wires WebSocket eviction callbacks when a member leaves or a workspace is deleted (BE-03).
+func (h *Handler) SetEvictHooks(evictUser func(workspaceID, userID string), evictWorkspace func(workspaceID string)) {
+	h.evictUser = evictUser
+	h.evictWorkspace = evictWorkspace
 }
 
 func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
@@ -38,7 +46,7 @@ func (h *Handler) RegisterWorkspaceRoutes(wsGroup *gin.RouterGroup) {
 	wsGroup.PATCH("/members/:userId", RequireOwner(), h.updateMemberRole)
 	wsGroup.DELETE("/members/:userId", h.removeMember)
 
-	wsGroup.GET("/invitations", h.listInvitations)
+	wsGroup.GET("/invitations", RequireOwner(), h.listInvitations)
 	wsGroup.POST("/invitations", RequireOwner(), h.createInvitation)
 	wsGroup.DELETE("/invitations/:invitationId", RequireOwner(), h.revokeInvitation)
 }
@@ -104,13 +112,17 @@ func (h *Handler) updateWorkspace(c *gin.Context) {
 }
 
 func (h *Handler) deleteWorkspace(c *gin.Context) {
-	if err := h.repo.Delete(c.Request.Context(), c.Param("workspaceId")); err != nil {
+	wsID := c.Param("workspaceId")
+	if err := h.repo.Delete(c.Request.Context(), wsID); err != nil {
 		if errors.Is(err, ErrWorkspaceNotFound) {
 			httputil.NotFound(c, "not_found", "workspace not found")
 			return
 		}
 		httputil.InternalError(c, "failed to delete workspace")
 		return
+	}
+	if h.evictWorkspace != nil {
+		h.evictWorkspace(wsID)
 	}
 	httputil.JSON(c, http.StatusOK, gin.H{"deleted": true})
 }
@@ -145,12 +157,13 @@ func (h *Handler) updateMemberRole(c *gin.Context) {
 
 func (h *Handler) removeMember(c *gin.Context) {
 	role, _ := c.Get(ContextRoleKey)
+	wsID := c.Param("workspaceId")
 	targetID := c.Param("userId")
 	if role != "owner" && targetID != auth.UserID(c) {
 		httputil.Forbidden(c, "forbidden", "only workspace owner can remove other members")
 		return
 	}
-	if err := h.repo.RemoveMember(c.Request.Context(), c.Param("workspaceId"), targetID); err != nil {
+	if err := h.repo.RemoveMember(c.Request.Context(), wsID, targetID); err != nil {
 		switch {
 		case errors.Is(err, ErrMemberNotFound):
 			httputil.NotFound(c, "not_found", "member not found")
@@ -160,6 +173,9 @@ func (h *Handler) removeMember(c *gin.Context) {
 			httputil.InternalError(c, "failed to remove member")
 		}
 		return
+	}
+	if h.evictUser != nil {
+		h.evictUser(wsID, targetID)
 	}
 	httputil.JSON(c, http.StatusOK, gin.H{"removed": true})
 }

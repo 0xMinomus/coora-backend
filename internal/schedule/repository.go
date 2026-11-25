@@ -249,6 +249,27 @@ func (r *GormRepository) ListReminders(ctx context.Context, workspaceID string) 
 }
 
 func (r *GormRepository) CreateReminder(ctx context.Context, workspaceID, targetType, targetID string, remindAt time.Time) (Reminder, error) {
+	var targetCount int64
+	switch targetType {
+	case "task":
+		if err := r.db.WithContext(ctx).Table("tasks").
+			Where("id = ? AND workspace_id = ?", targetID, workspaceID).
+			Count(&targetCount).Error; err != nil {
+			return Reminder{}, err
+		}
+	case "schedule":
+		if err := r.db.WithContext(ctx).Table("schedules").
+			Where("id = ? AND workspace_id = ?", targetID, workspaceID).
+			Count(&targetCount).Error; err != nil {
+			return Reminder{}, err
+		}
+	default:
+		return Reminder{}, ErrReminderTargetNotFound
+	}
+	if targetCount == 0 {
+		return Reminder{}, ErrReminderTargetNotFound
+	}
+
 	row := reminderRow{
 		WorkspaceID:    workspaceID,
 		TargetType:     targetType,

@@ -15,8 +15,12 @@ type Repository interface {
 	DeleteOAuthConnection(ctx context.Context, userID string) error
 
 	UpsertFileLink(ctx context.Context, link FileLink) (FileLink, error)
+	GetFileLink(ctx context.Context, workspaceID, linkID string) (FileLink, error)
 	ListFileLinks(ctx context.Context, workspaceID string) ([]FileLink, error)
 	DeleteFileLink(ctx context.Context, workspaceID, linkID string) error
+
+	GetUserLoginIdentity(ctx context.Context, userID string) (email, authProvider string, err error)
+	ConsumeOAuthStateNonce(ctx context.Context, nonceHash string, expiresAt time.Time) (bool, error)
 }
 
 type oauthConnRow struct {
@@ -185,6 +189,20 @@ func (r *GormRepository) ListFileLinks(ctx context.Context, workspaceID string) 
 	return out, nil
 }
 
+func (r *GormRepository) GetFileLink(ctx context.Context, workspaceID, linkID string) (FileLink, error) {
+	var row fileLinkRow
+	err := r.db.WithContext(ctx).
+		Where("workspace_id = ? AND id = ?", workspaceID, linkID).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return FileLink{}, ErrFileNotFound
+	}
+	if err != nil {
+		return FileLink{}, err
+	}
+	return row.toDomain(), nil
+}
+
 func (r *GormRepository) DeleteFileLink(ctx context.Context, workspaceID, linkID string) error {
 	res := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, linkID).Delete(&fileLinkRow{})
 	if res.Error != nil {
@@ -194,4 +212,33 @@ func (r *GormRepository) DeleteFileLink(ctx context.Context, workspaceID, linkID
 		return ErrFileNotFound
 	}
 	return nil
+}
+
+func (r *GormRepository) GetUserLoginIdentity(ctx context.Context, userID string) (string, string, error) {
+	var row struct {
+		Email        string `gorm:"column:email"`
+		AuthProvider string `gorm:"column:auth_provider"`
+	}
+	res := r.db.WithContext(ctx).
+		Raw(`SELECT email, auth_provider FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1`, userID).
+		Scan(&row)
+	if res.Error != nil {
+		return "", "", res.Error
+	}
+	if res.RowsAffected == 0 {
+		return "", "", ErrNotConnected
+	}
+	return row.Email, row.AuthProvider, nil
+}
+
+func (r *GormRepository) ConsumeOAuthStateNonce(ctx context.Context, nonceHash string, expiresAt time.Time) (bool, error) {
+	_ = r.db.WithContext(ctx).Exec(`DELETE FROM oauth_used_nonces WHERE expires_at < NOW()`).Error
+	res := r.db.WithContext(ctx).Exec(
+		`INSERT INTO oauth_used_nonces (nonce_hash, expires_at) VALUES (?, ?) ON CONFLICT (nonce_hash) DO NOTHING`,
+		nonceHash, expiresAt.UTC(),
+	)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
 }

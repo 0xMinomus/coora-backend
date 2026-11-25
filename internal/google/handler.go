@@ -1,7 +1,10 @@
 package google
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -10,6 +13,8 @@ import (
 	"github.com/0xMinomus/coora-backend/internal/realtime"
 	"github.com/gin-gonic/gin"
 )
+
+const oauthDriveCookieName = "coora_oauth_drive"
 
 type Handler struct {
 	svc           *Service
@@ -31,8 +36,25 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
 
 	g := rg.Group("/google", authMW)
 	g.GET("/oauth/url", h.oauthURL)
+	g.GET("/oauth/start", h.oauthStart)
 	g.GET("/oauth/status", h.oauthStatus)
 	g.DELETE("/oauth", h.disconnect)
+}
+
+func isSecureRequest(c *gin.Context) bool {
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
+func setDriveOAuthCookie(c *gin.Context, value string, maxAge int) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oauthDriveCookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   isSecureRequest(c),
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // CallbackHandler exposes the OAuth callback so root aliases (e.g. /auth/google/callback) can reuse it.
@@ -48,7 +70,7 @@ func (h *Handler) RegisterWorkspaceRoutes(wsGroup *gin.RouterGroup) {
 }
 
 func (h *Handler) oauthURL(c *gin.Context) {
-	urlStr, err := h.svc.BuildAuthURL(auth.UserID(c))
+	urlStr, err := h.svc.BuildAuthURLWithBinding(c.Request.Context(), auth.UserID(c), "")
 	if err != nil {
 		if errors.Is(err, ErrNotConfigured) {
 			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
@@ -60,13 +82,41 @@ func (h *Handler) oauthURL(c *gin.Context) {
 	httputil.JSON(c, http.StatusOK, gin.H{"auth_url": urlStr})
 }
 
-func (h *Handler) oauthCallback(c *gin.Context) {
-	if e := c.Query("error"); e != "" {
-		httputil.BadRequest(c, "oauth_denied", "Google OAuth declined: "+e)
+func (h *Handler) oauthStart(c *gin.Context) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		httputil.InternalError(c, "failed to start Google OAuth")
 		return
 	}
-	if _, err := h.svc.HandleCallback(c.Request.Context(), c.Query("code"), c.Query("state")); err != nil {
-		httputil.BadRequest(c, "oauth_callback_failed", err.Error())
+	cookieSecret := base64.RawURLEncoding.EncodeToString(buf)
+	urlStr, err := h.svc.BuildAuthURLWithBinding(c.Request.Context(), auth.UserID(c), hashOpaque(cookieSecret))
+	if err != nil {
+		if errors.Is(err, ErrNotConfigured) {
+			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
+			return
+		}
+		httputil.InternalError(c, "failed to start Google OAuth")
+		return
+	}
+	setDriveOAuthCookie(c, cookieSecret, 600)
+	c.Redirect(http.StatusFound, urlStr)
+}
+
+func (h *Handler) oauthCallback(c *gin.Context) {
+	if e := c.Query("error"); e != "" {
+		httputil.BadRequest(c, "oauth_denied", "Google OAuth declined")
+		return
+	}
+	cookieSecret, _ := c.Cookie(oauthDriveCookieName)
+	setDriveOAuthCookie(c, "", -1)
+
+	if _, err := h.svc.HandleCallbackWithBinding(c.Request.Context(), c.Query("code"), c.Query("state"), cookieSecret); err != nil {
+		log.Printf("google drive oauth callback error: %v", err)
+		if errors.Is(err, ErrGoogleEmailMismatch) {
+			httputil.Forbidden(c, "google_email_mismatch", err.Error())
+			return
+		}
+		httputil.BadRequest(c, "oauth_callback_failed", "Google OAuth callback failed")
 		return
 	}
 	if h.successTarget != "" {
@@ -130,7 +180,8 @@ func (h *Handler) createFile(c *gin.Context) {
 		case errors.Is(err, ErrInvalidFileType):
 			httputil.BadRequest(c, "validation_error", err.Error())
 		default:
-			httputil.Error(c, http.StatusBadGateway, "google_upstream_error", err.Error(), nil)
+			log.Printf("google createFile upstream error: %v", err)
+			httputil.Error(c, http.StatusBadGateway, "google_upstream_error", "failed to create file in Google Drive", nil)
 		}
 		return
 	}
@@ -171,12 +222,17 @@ func (h *Handler) linkFile(c *gin.Context) {
 func (h *Handler) deleteFileLink(c *gin.Context) {
 	wsID := c.Param("workspaceId")
 	linkID := c.Param("linkId")
-	if err := h.svc.DeleteFileLink(c.Request.Context(), wsID, linkID); err != nil {
-		if errors.Is(err, ErrFileNotFound) {
+	role, _ := c.Get("workspace_role")
+	roleStr, _ := role.(string)
+	if err := h.svc.DeleteFileLink(c.Request.Context(), wsID, linkID, auth.UserID(c), roleStr); err != nil {
+		switch {
+		case errors.Is(err, ErrFileNotFound):
 			httputil.NotFound(c, "not_found", "google file link not found")
-			return
+		case errors.Is(err, ErrForbidden):
+			httputil.Forbidden(c, "forbidden", "only workspace owner or the file uploader can unlink this file")
+		default:
+			httputil.InternalError(c, "failed to unlink Google file")
 		}
-		httputil.InternalError(c, "failed to unlink Google file")
 		return
 	}
 	if h.broadcaster != nil {

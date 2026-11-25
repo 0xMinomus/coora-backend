@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -54,14 +55,20 @@ func main() {
 	}
 	defer func() { _ = db.Close(app.DB) }()
 
+	addr := ":" + cfg.Port
+	if cfg.Host != "" {
+		addr = net.JoinHostPort(cfg.Host, cfg.Port)
+	}
 	srv := &http.Server{
-		Addr:              ":" + cfg.Port,
+		Addr:              addr,
 		Handler:           app.Router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {
-		log.Printf("coora-backend listening on :%s", cfg.Port)
+		log.Printf("coora-backend listening on %s", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("listen: %v", err)
 		}

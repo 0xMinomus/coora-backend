@@ -19,11 +19,13 @@ type MembershipChecker interface {
 }
 
 type Handler struct {
-	hub     *Hub
-	tokens  *auth.TokenManager
-	members MembershipChecker
-	livekit *LiveKitSigner
-	voice   VoiceRepository
+	hub            *Hub
+	tokens         *auth.TokenManager
+	members        MembershipChecker
+	livekit        *LiveKitSigner
+	voice          VoiceRepository
+	allowedOrigins []string
+	activeUsers    auth.ActiveUserStore
 }
 
 func NewHandler(hub *Hub, tokens *auth.TokenManager, members MembershipChecker, livekit *LiveKitSigner, voice VoiceRepository) *Handler {
@@ -34,6 +36,12 @@ func NewHandler(hub *Hub, tokens *auth.TokenManager, members MembershipChecker, 
 		livekit: livekit,
 		voice:   voice,
 	}
+}
+
+// SetSecurityOptions configures WebSocket Origin checking and active-user verification.
+func (h *Handler) SetSecurityOptions(allowedOrigins []string, activeUsers auth.ActiveUserStore) {
+	h.allowedOrigins = append([]string(nil), allowedOrigins...)
+	h.activeUsers = activeUsers
 }
 
 // RegisterWSRoute mounts the workspace WebSocket endpoint.
@@ -64,6 +72,13 @@ func (h *Handler) handleWS(c *gin.Context) {
 		httputil.Unauthorized(c, "unauthenticated", "invalid or missing access token")
 		return
 	}
+	if h.activeUsers != nil {
+		active, aErr := h.activeUsers.IsUserActive(c.Request.Context(), claims.UserID)
+		if aErr != nil || !active {
+			httputil.Unauthorized(c, "unauthenticated", "user account is inactive or deleted")
+			return
+		}
+	}
 	ok, err := h.members.IsMember(c.Request.Context(), workspaceID, claims.UserID)
 	if err != nil {
 		httputil.InternalError(c, "failed to verify workspace membership")
@@ -76,14 +91,28 @@ func (h *Handler) handleWS(c *gin.Context) {
 
 	wsServer := websocket.Server{
 		Handshake: func(cfg *websocket.Config, req *http.Request) error {
-			return nil
+			return h.verifyWSOrigin(req.Header.Get("Origin"))
 		},
 		Handler: func(conn *websocket.Conn) {
+			conn.MaxPayloadBytes = 4096
 			client := h.hub.Register(workspaceID, claims.UserID, conn)
 			h.hub.ServeClient(client)
 		},
 	}
 	wsServer.ServeHTTP(c.Writer, c.Request)
+}
+
+func (h *Handler) verifyWSOrigin(origin string) error {
+	if len(h.allowedOrigins) == 0 || origin == "" {
+		return nil
+	}
+	for _, allowed := range h.allowedOrigins {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "*" || strings.EqualFold(allowed, origin) {
+			return nil
+		}
+	}
+	return errors.New("origin not allowed")
 }
 
 func (h *Handler) getOnlineUsers(c *gin.Context) {
@@ -171,6 +200,10 @@ func (h *Handler) leaveVoiceSession(c *gin.Context) {
 }
 
 func (h *Handler) endVoiceSession(c *gin.Context) {
+	if role, _ := c.Get("workspace_role"); role != "owner" {
+		httputil.Forbidden(c, "forbidden", "workspace owner permission required to end voice session")
+		return
+	}
 	workspaceID := c.Param("workspaceId")
 	userID := auth.UserID(c)
 	if err := h.voice.EndActiveSessions(c.Request.Context(), workspaceID); err != nil {

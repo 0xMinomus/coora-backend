@@ -64,6 +64,11 @@ func IsGoogleLoginState(secret []byte, state string) bool {
 }
 
 func (s *Service) BuildGoogleLoginURL(requestedRedirect string) (string, error) {
+	return s.BuildGoogleLoginURLWithBinding(requestedRedirect, "")
+}
+
+// BuildGoogleLoginURLWithBinding builds a signed Google Sign-In URL optionally bound to a browser session cookie hash (BE-05).
+func (s *Service) BuildGoogleLoginURLWithBinding(requestedRedirect, cookieHash string) (string, error) {
 	if !s.googleCfg.Configured() {
 		return "", ErrGoogleUnconfigured
 	}
@@ -73,7 +78,7 @@ func (s *Service) BuildGoogleLoginURL(requestedRedirect string) (string, error) 
 		return "", err
 	}
 	exp := time.Now().UTC().Add(10 * time.Minute).Unix()
-	payload := fmt.Sprintf("login|%d|%s|%s", exp, base64.RawURLEncoding.EncodeToString(nonce), redirectTo)
+	payload := fmt.Sprintf("login|%d|%s|%s|%s", exp, base64.RawURLEncoding.EncodeToString(nonce), cookieHash, redirectTo)
 	state := signLoginState(s.googleCfg.StateSecret, payload)
 
 	q := url.Values{
@@ -88,6 +93,11 @@ func (s *Service) BuildGoogleLoginURL(requestedRedirect string) (string, error) 
 }
 
 func (s *Service) HandleGoogleLoginCallback(ctx context.Context, code, state string) (plainCode string, redirectTo string, err error) {
+	return s.HandleGoogleLoginCallbackWithBinding(ctx, code, state, "")
+}
+
+// HandleGoogleLoginCallbackWithBinding validates state signature, single-use nonce, optional cookie binding, and issues a one-time login code.
+func (s *Service) HandleGoogleLoginCallbackWithBinding(ctx context.Context, code, state, cookieSecret string) (plainCode string, redirectTo string, err error) {
 	if !s.googleCfg.Configured() {
 		return "", "", ErrGoogleUnconfigured
 	}
@@ -95,15 +105,27 @@ func (s *Service) HandleGoogleLoginCallback(ctx context.Context, code, state str
 	if !ok {
 		return "", "", errors.New("invalid OAuth state signature")
 	}
-	parts := strings.SplitN(payload, "|", 4)
-	if len(parts) != 4 || parts[0] != "login" {
+	parts := strings.SplitN(payload, "|", 5)
+	if len(parts) != 5 || parts[0] != "login" {
 		return "", "", errors.New("malformed OAuth login state")
 	}
 	expUnix, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || time.Now().UTC().Unix() > expUnix {
 		return "", "", errors.New("expired OAuth state")
 	}
-	redirectTo = s.sanitizeRedirectTarget(parts[3])
+	if parts[3] != "" {
+		if cookieSecret == "" || !hmac.Equal([]byte(parts[3]), []byte(HashToken(cookieSecret))) {
+			return "", "", errors.New("OAuth browser session mismatch")
+		}
+	}
+	fresh, err := s.repo.ConsumeOAuthStateNonce(ctx, HashToken("login:"+parts[2]), time.Unix(expUnix, 0).UTC())
+	if err != nil {
+		return "", "", err
+	}
+	if !fresh {
+		return "", "", errors.New("OAuth state already consumed")
+	}
+	redirectTo = s.sanitizeRedirectTarget(parts[4])
 
 	var tokenResp struct {
 		AccessToken string `json:"access_token"`
@@ -194,6 +216,7 @@ func (s *Service) VerifyGoogleIDToken(ctx context.Context, idToken string) (Goog
 	}
 
 	var raw struct {
+		Iss           string `json:"iss"`
 		Sub           string `json:"sub"`
 		Aud           string `json:"aud"`
 		Email         string `json:"email"`
@@ -202,6 +225,9 @@ func (s *Service) VerifyGoogleIDToken(ctx context.Context, idToken string) (Goog
 		Picture       string `json:"picture"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
+		return GoogleIdentity{}, ErrInvalidGoogleToken
+	}
+	if raw.Iss != "https://accounts.google.com" && raw.Iss != "accounts.google.com" {
 		return GoogleIdentity{}, ErrInvalidGoogleToken
 	}
 	if raw.Sub == "" || raw.Email == "" {
