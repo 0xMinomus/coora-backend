@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
+	"github.com/0xMinomus/coora-backend/internal/httputil"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -568,5 +570,33 @@ func TestChatPhotoDocumentAndAudioAttachments(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID+"/attachments/not-a-uuid?token="+accessTok, nil))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on invalid attachment UUID, got %d", w.Code)
+	}
+}
+
+func TestOversizedInlineJSONReturnsPayloadTooLargeHint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newMemChatRepo()
+	h := NewHandler(repo, nil)
+	tm := auth.NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	wsID := uuid.NewString()
+	actorID := uuid.NewString()
+	accessTok, _, err := tm.IssueAccessToken(auth.User{ID: actorID, Email: "hint@example.com"})
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	r := gin.New()
+	r.Use(httputil.MaxBodyBytesMiddleware(64 << 10))
+	wsGroup := r.Group("/api/v1/workspaces/:workspaceId", auth.RequireAuth(tm))
+	h.RegisterRoutes(wsGroup)
+
+	oversized := `{"channel":"general","message_type":"text","content":"` + strings.Repeat("A", 70<<10) + `"}`
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "multipart/form-data") {
+		t.Fatalf("expected 413 multipart hint for oversized inline JSON, got %d: %s", w.Code, w.Body.String())
 	}
 }

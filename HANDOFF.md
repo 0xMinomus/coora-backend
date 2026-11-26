@@ -159,3 +159,18 @@ Setelah selesai, Google me-redirect ke `GOOGLE_OAUTH_SUCCESS_REDIRECT?google_con
    - Selalu sertakan `version` pada `PATCH /tasks/:taskId`; jika `409`, refresh papan dan tampilkan notifikasi konflik.
 4. **Scope yang Sengaja Belum Ada**:
    - Fitur AI Final Day (`F-30`–`F-32`) serta kamera/screen share (`FR-20`, `FR-21`) belum diimplementasikan di backend.
+
+---
+
+## 6. Diagnostik Error Integrasi & Tindak Lanjut Memori Frontend
+
+1. **Error `"Inline chat file limit is currently 512 KB. Larger files (up to 150 MB) require a backend file upload endpoint."` & `"invalid JSON payload"` saat mengirim Foto/Dokumen (`F-15`)**:
+   - **Akar masalah (Frontend workaround lama)**: pesan `512 KB` berasal dari pembatasan UI frontend saat mengirim file secara *inline* (data URI/base64 di dalam JSON `POST /messages`). Pada backend, seluruh request JSON dibatasi **64 KiB** (`MaxBodyBytesMiddleware`), `content` maks **4000 rune**, dan JSON `message_type: "image" | "document" | "audio"` wajib menyertakan `attachment_id` (UUID). Akibatnya payload file JSON inline langsung ditolak dengan `400 validation_error: "invalid JSON payload"` *(dan pada rilis terbaru diperjelas menjadi `413 payload_too_large` jika > 64 KiB)*.
+   - **Cara perbaiki di `coora-frontend`**: hapus jalur inline file 512 KB dan gunakan endpoint **`multipart/form-data`** backend yang sudah tersedia (`§4B` di atas):
+     - Langsung 1-langkah: `POST /api/v1/workspaces/:workspaceId/messages/attachment` (field `file`, opsional `channel`, `content`, `reply_to_id`).
+     - Atau 2-langkah: `POST /workspaces/:id/attachments` → `POST /workspaces/:id/messages` JSON dengan `attachment_id` & `message_type`.
+     - **Batas file aktual di backend**: maks **10 MiB** per lampiran foto/dokumen/audio (bukan 150 MB), dengan kuota **200 file / 100 MiB** per workspace *(voice note tetap 5 MiB)*. Pastikan field form bernama `file` (`attachment`, `image`, `document`, `audio` juga diterima) dengan MIME/extension valid (`jpg/png/gif/webp`, `pdf/docx/xlsx/pptx/doc/xls/ppt/zip/txt/csv/md/json`, `webm/ogg/mp4/m4a/mp3/wav/aac/flac`). Jangan mengirim `.svg` atau HTML karena ditolak validasi keamanan (`400`).
+2. **Klarifikasi atas Celah dari Memori Frontend (`Memori/frontend/`)**:
+   - **Ganti Foto Profil (`F-23c`)**: `PATCH /api/v1/auth/me` kini parsial (mengirim `display_name` saja tidak mereset `avatar_url`), namun backend **belum** menyediakan endpoint upload biner avatar terpisah maupun kolom cadangan foto Google (`google_avatar_url`). `avatar_url` wajib berupa URL `http://`/`https://` — **jangan** mengirim `data:image/...` base64 ke `PATCH /auth/me` karena akan ditolak validasi scheme / batas 64 KiB.
+   - **Link Undangan Permanen (`F-05c`)**: saat ini `POST /workspaces/:id/invitations` masih membatasi `expires_in_hours` antara **1–720 jam (maks 30 hari)** dengan `expires_at NOT NULL` (default 72 jam), dan pencabutan manual lewat `DELETE .../invitations/:invitationId`. Link benar-benar permanen tanpa kedaluwarsa belum aktif.
+   - **Warna Jadwal Kalender (`F-17b`/`F-18`)**: sudah didukung melalui field `color` (`string`, maks 32 karakter) di `POST`/`PATCH .../schedules`, tersimpan per jadwal untuk seluruh anggota workspace.

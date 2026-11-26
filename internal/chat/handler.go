@@ -104,6 +104,11 @@ func (h *Handler) createMessage(c *gin.Context) {
 		ReplyToID    *string `json:"reply_to_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			httputil.Error(c, http.StatusRequestEntityTooLarge, "payload_too_large", "JSON message exceeds 64 KiB; upload photos, documents, or audio via multipart/form-data (/attachments or /messages/attachment)", nil)
+			return
+		}
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
 		return
 	}
