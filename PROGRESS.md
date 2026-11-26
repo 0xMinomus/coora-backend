@@ -16,7 +16,7 @@ Terakhir diperbarui: 2026-11-26 · Penanggung jawab: Art · Acuan produk/teknis:
 ---
 
 ## Sudah Diimplementasi & Terverifikasi Unit Test (`main` @ `455f7d6`+)
-- [x] `HANDOFF.md`, `ENDPOINT.md` (v0.4), `api/openapi.yaml`, `README.md`, `Makefile`, `Dockerfile` (non-root `USER coora`), `.github/workflows/ci.yml`
+- [x] `ENDPOINT.md` (v0.4), `api/openapi.yaml`, `README.md`, `Makefile`, `Dockerfile` (non-root `USER coora`), `.github/workflows/ci.yml` *(dan universal `HANDOFF.md` + salinan dokumen dipusatkan di `0xMinomus/coora-knowledge` `Memori/backend/`)*
 - [x] **Deploy Live Stateful di Windows Azure VM (`https://20-205-4-142.sslip.io`)**: `coora-api.exe` + Caddy auto-HTTPS; biner Windows `bin/coora-api.exe` siap diperbarui untuk setiap rilis `main` (`AUTO_MIGRATE=true` otomatis menjalankan migrasi `000005`–`000007` via `DIRECT_URL`).
 - [x] Skema SQL migrasi Supabase PostgreSQL (`000001_init` s/d `000007_security_fixes_attachments_google_push`).
 - [x] Modul Auth (`internal/auth`): Google-only Sign-In, PKCE S256, `POST /auth/ws-ticket`, partial `*string` `PATCH /auth/me` (memperbaiki bug reset PP/display_name), `DELETE /auth/me` wajib `confirm_email` + `409 sole_owner` guard, replay-safe refresh rotation.
