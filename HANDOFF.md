@@ -12,9 +12,9 @@ Dokumen ini adalah panduan integrasi & perubahan terbaru untuk **Anggra (`coora-
 ## 1. Base URL & Perubahan Penting (Breaking / Wajib Diperbarui di FE)
 
 - **REST API Base URL**: `https://20-205-4-142.sslip.io` *(semua path API dimulai dengan `/api/v1`, kecuali alias callback `/auth/google/callback`)*
-- **WebSocket Base URL (Disarankan pakai Tiket Sekali Pakai)**:
+- **WebSocket Base URL (Wajib Bermigrasi ke Tiket Sekali Pakai)**:
   1. Panggil `POST /api/v1/auth/ws-ticket` (header `Authorization: Bearer <access_token>`) → dapat `{"ticket": "...", "expires_in": 30}`.
-  2. Konek ke `wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws?ticket=<ws_ticket>` *(fallback `?token=<access_token>` atau `Bearer` header tetap didukung, tetapi `?ticket=` lebih aman agar JWT tidak masuk ke URL/history).*
+  2. Konek ke `wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws?ticket=<ws_ticket>` *(fallback `?token=<access_token>` masih aktif sementara agar build FE lama tidak langsung putus, namun **segera dihapus** begitu `coora-frontend` selesai bermigrasi ke `?ticket=`)*.
 - **Format Timestamp**: Semua waktu dikirim & diharapkan dalam **ISO 8601 UTC** (mis. `2026-11-26T08:15:00Z`).
 - **Daftar Breaking Changes v0.4 untuk `coora-frontend`**:
   1. **Google Drive OAuth (`F-06`)**: `GET /api/v1/google/oauth/url` sekarang mengembalikan **`410 Gone`**. Ganti ke alur tiket: panggil `POST /api/v1/google/oauth/ticket` (Bearer) → buka `https://20-205-4-142.sslip.io` + `start_url` (`/api/v1/google/oauth/start?ticket=...`) di tab baru.

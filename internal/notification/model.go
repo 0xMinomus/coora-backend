@@ -6,8 +6,12 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("notification not found")
+	ErrNotFound             = errors.New("notification not found")
+	ErrPushEndpointConflict = errors.New("push subscription endpoint belongs to another account")
+	ErrPushQuotaExceeded    = errors.New("maximum number of push subscriptions reached for this account")
 )
+
+const MaxPushSubscriptionsPerUser = 20
 
 const (
 	KindDeadlineUpcoming = "deadline_upcoming"

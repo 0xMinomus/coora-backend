@@ -11,6 +11,7 @@ import (
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
 	"github.com/0xMinomus/coora-backend/internal/httputil"
+	"github.com/0xMinomus/coora-backend/internal/webpush"
 	"github.com/gin-gonic/gin"
 )
 
@@ -44,6 +45,9 @@ func (h *Handler) RegisterCronRoutes(api *gin.RouterGroup) {
 
 func (h *Handler) list(c *gin.Context) {
 	workspaceID := strings.TrimSpace(c.Query("workspace_id"))
+	if workspaceID != "" && !httputil.RequireUUID(c, workspaceID, "workspace_id") {
+		return
+	}
 	unreadOnly := strings.EqualFold(c.Query("unread_only"), "true")
 	limit := 50
 	if raw := c.Query("limit"); raw != "" {
@@ -117,12 +121,23 @@ func (h *Handler) subscribePush(c *gin.Context) {
 	req.Endpoint = strings.TrimSpace(req.Endpoint)
 	req.Keys.P256DH = strings.TrimSpace(req.Keys.P256DH)
 	req.Keys.Auth = strings.TrimSpace(req.Keys.Auth)
-	if req.Endpoint == "" || !httputil.IsSafeURLOrText(req.Endpoint, true) || req.Keys.P256DH == "" || req.Keys.Auth == "" {
-		httputil.BadRequest(c, "validation_error", "endpoint, keys.p256dh, and keys.auth are required")
+	if err := webpush.ValidateEndpoint(req.Endpoint); err != nil {
+		httputil.BadRequest(c, "validation_error", err.Error())
+		return
+	}
+	if err := webpush.ValidateSubscriptionKeys(req.Keys.P256DH, req.Keys.Auth); err != nil {
+		httputil.BadRequest(c, "validation_error", err.Error())
 		return
 	}
 	if err := h.svc.UpsertPushSubscription(c.Request.Context(), auth.UserID(c), req.Endpoint, req.Keys.P256DH, req.Keys.Auth, c.Request.UserAgent()); err != nil {
-		httputil.InternalError(c, "failed to save push subscription")
+		switch {
+		case errors.Is(err, ErrPushEndpointConflict):
+			httputil.Conflict(c, "push_endpoint_conflict", err.Error())
+		case errors.Is(err, ErrPushQuotaExceeded):
+			httputil.Conflict(c, "push_quota_exceeded", err.Error())
+		default:
+			httputil.InternalError(c, "failed to save push subscription")
+		}
 		return
 	}
 	httputil.JSON(c, http.StatusCreated, gin.H{"subscribed": true})

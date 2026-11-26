@@ -162,11 +162,11 @@ Priority valid: `low`, `medium`, `high`.
 
 | Method | Path | Auth | Body / Query | Keterangan |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/notifications` | Bearer | `?workspace_id=...&unread_only=true&limit=50` | Mengembalikan `{items, unread_count}` |
+| `GET` | `/api/v1/notifications` | Bearer | `?workspace_id=<uuid>&unread_only=true&limit=50` | Mengembalikan `{items, unread_count}` (`workspace_id` wajib UUID bila diisi) |
 | `PATCH` | `/api/v1/notifications/:notificationId/read` | Bearer | — | Tandai satu notifikasi sudah dibaca |
 | `POST` | `/api/v1/notifications/read-all` | Bearer | `{"workspace_id"?: "..."}` | Tandai semua notifikasi sudah dibaca (`400` jika JSON rusak) |
 | `GET` | `/api/v1/notifications/push/vapid-public-key` | Bearer | — | `{"public_key": "<VAPID_P256_BASE64URL>"}` untuk `PushManager.subscribe` di Service Worker |
-| `POST` | `/api/v1/notifications/push/subscribe` | Bearer | `{"endpoint","keys":{"p256dh","auth"}}` | Daftarkan perangkat agar menerima notifikasi OS / taskbar (RFC 8291/8292) |
+| `POST` | `/api/v1/notifications/push/subscribe` | Bearer | `{"endpoint","keys":{"p256dh","auth"}}` | Daftarkan perangkat Web Push (`endpoint` wajib HTTPS publik; validasi kunci RFC 8291; tolak `409 push_endpoint_conflict` jika milik user lain & `409 push_quota_exceeded` maks 20 perangkat/akun) |
 | `DELETE` | `/api/v1/notifications/push/subscribe` | Bearer | `{"endpoint"?: "..."}` | Hapus subscription Web Push perangkat |
 | `POST` | `/api/v1/notifications/push/test` | Bearer | — | Kirim notifikasi Web Push uji coba ke perangkat terdaftar user |
 | `POST` | `/api/v1/workspaces/:workspaceId/notifications/sync-deadlines` | Member | `?window_hours=24` | Evaluasi deadline mendekati/terlambat & reminder jatuh tempo (idempoten, skip task `completed`) |

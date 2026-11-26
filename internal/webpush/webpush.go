@@ -18,13 +18,43 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 )
 
-var ErrSubscriptionGone = errors.New("push subscription expired or unsubscribed")
+var (
+	ErrSubscriptionGone        = errors.New("push subscription expired or unsubscribed")
+	ErrInvalidEndpoint         = errors.New("push endpoint must be a public https URL")
+	ErrInvalidSubscriptionKeys = errors.New("invalid Web Push p256dh or auth key")
+
+	blockedPushPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"), // CGNAT / shared address space
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("169.254.0.0/16"), // link-local / cloud IMDS
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("224.0.0.0/4"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("::/128"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("ff00::/8"),
+	}
+)
 
 type Subscription struct {
 	Endpoint   string
@@ -38,10 +68,11 @@ type KeyPair struct {
 }
 
 type Client struct {
-	keys    KeyPair
-	ecKey   *ecdsa.PrivateKey
-	subject string
-	http    *http.Client
+	keys               KeyPair
+	ecKey              *ecdsa.PrivateKey
+	subject            string
+	http               *http.Client
+	allowUnsafeForTest bool
 }
 
 // GenerateVAPIDKeys creates a fresh P-256 VAPID keypair encoded as base64url strings.
@@ -80,6 +111,38 @@ func NewClient(keys KeyPair, subject string) (*Client, error) {
 	if subj == "" {
 		subj = "mailto:admin@coora.tech"
 	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		Proxy: nil, // Never route push requests through an ambient proxy that could reach internal targets.
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, ErrInvalidEndpoint
+			}
+			addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil || len(addrs) == 0 {
+				return nil, fmt.Errorf("%w: failed to resolve host", ErrInvalidEndpoint)
+			}
+			var allowed []netip.Addr
+			for _, ip := range addrs {
+				unmapped := ip.Unmap()
+				if !isPublicPushAddr(unmapped) {
+					return nil, fmt.Errorf("%w: resolved to non-public address", ErrInvalidEndpoint)
+				}
+				allowed = append(allowed, unmapped)
+			}
+			var lastErr error
+			for _, ip := range allowed {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+
 	return &Client{
 		keys: KeyPair{
 			PublicKey:  base64.RawURLEncoding.EncodeToString(pubBytes),
@@ -87,8 +150,72 @@ func NewClient(keys KeyPair, subject string) (*Client, error) {
 		},
 		ecKey:   ecKey,
 		subject: subj,
-		http:    &http.Client{Timeout: 8 * time.Second},
+		http: &http.Client{
+			Timeout:   8 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}, nil
+}
+
+// ValidateEndpoint checks that a Web Push subscription endpoint is a valid, public HTTPS URL (anti-SSRF).
+func ValidateEndpoint(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 1024 {
+		return ErrInvalidEndpoint
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return ErrInvalidEndpoint
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return ErrInvalidEndpoint
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !isPublicPushAddr(ip.Unmap()) {
+			return ErrInvalidEndpoint
+		}
+		return nil
+	}
+	if !strings.Contains(host, ".") {
+		return ErrInvalidEndpoint
+	}
+	return nil
+}
+
+// ValidateSubscriptionKeys verifies that p256dh and auth secrets are well-formed RFC 8291 browser keys.
+func ValidateSubscriptionKeys(p256dhB64, authB64 string) error {
+	uaPubBytes, err := decodeB64URL(p256dhB64)
+	if err != nil {
+		return ErrInvalidSubscriptionKeys
+	}
+	if _, err := ecdh.P256().NewPublicKey(uaPubBytes); err != nil {
+		return ErrInvalidSubscriptionKeys
+	}
+	authSecret, err := decodeB64URL(authB64)
+	if err != nil || len(authSecret) < 16 {
+		return ErrInvalidSubscriptionKeys
+	}
+	return nil
+}
+
+func isPublicPushAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() || addr.IsInterfaceLocalMulticast() {
+		return false
+	}
+	for _, p := range blockedPushPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return addr.IsGlobalUnicast()
 }
 
 func (c *Client) PublicKey() string {
@@ -97,11 +224,17 @@ func (c *Client) PublicKey() string {
 
 // Send dispatches an encrypted Web Push message (RFC 8291 aes128gcm + RFC 8292 VAPID).
 func (c *Client) Send(ctx context.Context, sub Subscription, payload []byte) error {
-	endpointURL, err := url.Parse(strings.TrimSpace(sub.Endpoint))
-	if err != nil || (endpointURL.Scheme != "https" && endpointURL.Scheme != "http") || endpointURL.Host == "" {
-		return fmt.Errorf("invalid push endpoint")
+	rawEndpoint := strings.TrimSpace(sub.Endpoint)
+	if !c.allowUnsafeForTest {
+		if err := ValidateEndpoint(rawEndpoint); err != nil {
+			return err
+		}
 	}
-	audience := endpointURL.Scheme + "://" + endpointURL.Host
+	endpointURL, err := url.Parse(rawEndpoint)
+	if err != nil || endpointURL.Host == "" || (!c.allowUnsafeForTest && !strings.EqualFold(endpointURL.Scheme, "https")) {
+		return ErrInvalidEndpoint
+	}
+	audience := strings.ToLower(endpointURL.Scheme) + "://" + endpointURL.Host
 
 	body, err := EncryptPayload(sub.P256DH, sub.AuthSecret, payload)
 	if err != nil {

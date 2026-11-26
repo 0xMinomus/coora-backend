@@ -25,6 +25,8 @@ func TestWebPushEncryptDecryptAndVAPIDSend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
+	client.allowUnsafeForTest = true
+	client.http.Transport = nil
 
 	uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
@@ -107,5 +109,66 @@ func TestWebPushEncryptDecryptAndVAPIDSend(t *testing.T) {
 	sub.Endpoint = goneSrv.URL
 	if err := client.Send(t.Context(), sub, wantPayload); err != ErrSubscriptionGone {
 		t.Fatalf("expected ErrSubscriptionGone, got %v", err)
+	}
+}
+
+func TestPushEndpointSSRFRejected(t *testing.T) {
+	keys, err := GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatalf("GenerateVAPIDKeys: %v", err)
+	}
+	client, err := NewClient(keys, "mailto:test@coora.tech")
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSecret := make([]byte, 16)
+	_, _ = rand.Read(authSecret)
+	p256dh := base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes())
+	authStr := base64.RawURLEncoding.EncodeToString(authSecret)
+
+	badEndpoints := []string{
+		"http://fcm.googleapis.com/fcm/send/abc",
+		"https://127.0.0.1/push",
+		"https://localhost/push",
+		"https://sub.localhost/push",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://10.0.0.5/push",
+		"https://172.16.0.5/push",
+		"https://192.168.1.10/push",
+		"https://100.64.0.10/push",
+		"https://[::1]/push",
+		"https://[::ffff:127.0.0.1]/push",
+		"https://[::ffff:169.254.169.254]/push",
+		"https://metadata/computeMetadata/v1/",
+		"https://user:pass@fcm.googleapis.com/fcm/send/abc",
+	}
+	for _, ep := range badEndpoints {
+		if err := ValidateEndpoint(ep); err == nil {
+			t.Fatalf("expected ValidateEndpoint(%q) to fail", ep)
+		}
+		if err := client.Send(t.Context(), Subscription{
+			Endpoint: ep, P256DH: p256dh, AuthSecret: authStr,
+		}, []byte(`{"title":"x"}`)); err == nil {
+			t.Fatalf("expected Send(%q) to fail SSRF check", ep)
+		}
+	}
+
+	goodEndpoints := []string{
+		"https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ",
+		"https://updates.push.services.mozilla.com/wpush/v2/abc",
+		"https://wns2-sg2p.notify.windows.com/w/?token=xyz",
+		"https://web.push.apple.com/QAbc123",
+	}
+	for _, ep := range goodEndpoints {
+		if err := ValidateEndpoint(ep); err != nil {
+			t.Fatalf("expected ValidateEndpoint(%q) to pass, got %v", ep, err)
+		}
+	}
+	if err := ValidateSubscriptionKeys(p256dh, authStr); err != nil {
+		t.Fatalf("expected valid keys to pass, got %v", err)
+	}
+	if err := ValidateSubscriptionKeys("not-base64", authStr); err == nil {
+		t.Fatal("expected invalid p256dh key to fail")
 	}
 }

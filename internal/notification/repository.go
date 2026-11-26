@@ -226,25 +226,45 @@ type pushSubRow struct {
 func (pushSubRow) TableName() string { return "push_subscriptions" }
 
 func (r *GormRepository) UpsertPushSubscription(ctx context.Context, userID, endpoint, p256dh, authSecret, userAgent string) error {
-	row := pushSubRow{
-		UserID:     userID,
-		Endpoint:   endpoint,
-		P256DH:     p256dh,
-		AuthSecret: authSecret,
-		UserAgent:  userAgent,
-	}
-	return r.db.WithContext(ctx).
-		Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "endpoint"}},
-			DoUpdates: clause.Assignments(map[string]any{
-				"user_id":     userID,
-				"p256dh":      p256dh,
-				"auth_secret": authSecret,
-				"user_agent":  userAgent,
-				"updated_at":  gorm.Expr("NOW()"),
-			}),
-		}).
-		Create(&row).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing pushSubRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("endpoint = ?", endpoint).
+			Take(&existing).Error
+		if err == nil {
+			if existing.UserID != userID {
+				return ErrPushEndpointConflict
+			}
+			return tx.Model(&pushSubRow{}).
+				Where("id = ? AND user_id = ?", existing.ID, userID).
+				Updates(map[string]any{
+					"p256dh":      p256dh,
+					"auth_secret": authSecret,
+					"user_agent":  userAgent,
+					"updated_at":  gorm.Expr("NOW()"),
+				}).Error
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		var count int64
+		if err := tx.Model(&pushSubRow{}).Where("user_id = ?", userID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count >= MaxPushSubscriptionsPerUser {
+			return ErrPushQuotaExceeded
+		}
+
+		row := pushSubRow{
+			UserID:     userID,
+			Endpoint:   endpoint,
+			P256DH:     p256dh,
+			AuthSecret: authSecret,
+			UserAgent:  userAgent,
+		}
+		return tx.Create(&row).Error
+	})
 }
 
 func (r *GormRepository) DeletePushSubscription(ctx context.Context, userID, endpoint string) error {
