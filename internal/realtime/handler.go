@@ -19,13 +19,15 @@ type MembershipChecker interface {
 }
 
 type Handler struct {
-	hub            *Hub
-	tokens         *auth.TokenManager
-	members        MembershipChecker
-	livekit        *LiveKitSigner
-	voice          VoiceRepository
-	allowedOrigins []string
-	activeUsers    auth.ActiveUserStore
+	hub               *Hub
+	tokens            *auth.TokenManager
+	members           MembershipChecker
+	livekit           *LiveKitSigner
+	voice             VoiceRepository
+	allowedOrigins    []string
+	activeUsers       auth.ActiveUserStore
+	ticketStore       auth.EphemeralTicketStore
+	displayNameLookup func(ctx context.Context, userID string) string
 }
 
 func NewHandler(hub *Hub, tokens *auth.TokenManager, members MembershipChecker, livekit *LiveKitSigner, voice VoiceRepository) *Handler {
@@ -38,10 +40,20 @@ func NewHandler(hub *Hub, tokens *auth.TokenManager, members MembershipChecker, 
 	}
 }
 
-// SetSecurityOptions configures WebSocket Origin checking and active-user verification.
-func (h *Handler) SetSecurityOptions(allowedOrigins []string, activeUsers auth.ActiveUserStore) {
+// SetSecurityOptions configures WebSocket Origin checking, active-user checks, ephemeral WS tickets, and display-name lookup.
+func (h *Handler) SetSecurityOptions(allowedOrigins []string, activeUsers auth.ActiveUserStore, tickets auth.EphemeralTicketStore) {
 	h.allowedOrigins = append([]string(nil), allowedOrigins...)
 	h.activeUsers = activeUsers
+	h.ticketStore = tickets
+	if tickets != nil {
+		h.displayNameLookup = func(ctx context.Context, userID string) string {
+			u, err := tickets.GetUserByID(ctx, userID)
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(u.DisplayName)
+		}
+	}
 }
 
 // RegisterWSRoute mounts the workspace WebSocket endpoint.
@@ -60,26 +72,40 @@ func (h *Handler) RegisterVoiceRoutes(wsGroup *gin.RouterGroup) {
 
 func (h *Handler) handleWS(c *gin.Context) {
 	workspaceID := c.Param("workspaceId")
-	tokenStr := strings.TrimSpace(c.Query("token"))
-	if tokenStr == "" {
-		raw := strings.TrimSpace(c.GetHeader("Authorization"))
-		if strings.HasPrefix(strings.ToLower(raw), "bearer ") {
-			tokenStr = strings.TrimSpace(raw[len("Bearer "):])
+	userID := ""
+	if h.ticketStore != nil {
+		if ticket := strings.TrimSpace(c.Query("ticket")); ticket != "" {
+			uid, err := h.ticketStore.ConsumeEphemeralTicket(c.Request.Context(), "ws", ticket)
+			if err != nil {
+				httputil.Unauthorized(c, "unauthenticated", "invalid or expired realtime ticket")
+				return
+			}
+			userID = uid
 		}
 	}
-	claims, err := h.tokens.ParseAccessToken(tokenStr)
-	if err != nil {
-		httputil.Unauthorized(c, "unauthenticated", "invalid or missing access token")
-		return
+	if userID == "" {
+		tokenStr := strings.TrimSpace(c.Query("token"))
+		if tokenStr == "" {
+			raw := strings.TrimSpace(c.GetHeader("Authorization"))
+			if strings.HasPrefix(strings.ToLower(raw), "bearer ") {
+				tokenStr = strings.TrimSpace(raw[len("Bearer "):])
+			}
+		}
+		claims, err := h.tokens.ParseAccessToken(tokenStr)
+		if err != nil {
+			httputil.Unauthorized(c, "unauthenticated", "invalid or missing access token")
+			return
+		}
+		userID = claims.UserID
 	}
 	if h.activeUsers != nil {
-		active, aErr := h.activeUsers.IsUserActive(c.Request.Context(), claims.UserID)
+		active, aErr := h.activeUsers.IsUserActive(c.Request.Context(), userID)
 		if aErr != nil || !active {
 			httputil.Unauthorized(c, "unauthenticated", "user account is inactive or deleted")
 			return
 		}
 	}
-	ok, err := h.members.IsMember(c.Request.Context(), workspaceID, claims.UserID)
+	ok, err := h.members.IsMember(c.Request.Context(), workspaceID, userID)
 	if err != nil {
 		httputil.InternalError(c, "failed to verify workspace membership")
 		return
@@ -95,7 +121,7 @@ func (h *Handler) handleWS(c *gin.Context) {
 		},
 		Handler: func(conn *websocket.Conn) {
 			conn.MaxPayloadBytes = 4096
-			client := h.hub.Register(workspaceID, claims.UserID, conn)
+			client := h.hub.Register(workspaceID, userID, conn)
 			h.hub.ServeClient(client)
 		},
 	}
@@ -141,9 +167,12 @@ func (h *Handler) getActiveVoice(c *gin.Context) {
 func (h *Handler) issueVoiceToken(c *gin.Context) {
 	workspaceID := c.Param("workspaceId")
 	userID := auth.UserID(c)
-	displayName := c.Query("display_name")
+	displayName := ""
+	if h.displayNameLookup != nil {
+		displayName = h.displayNameLookup(c.Request.Context(), userID)
+	}
 	if displayName == "" {
-		displayName = auth.UserEmail(c)
+		displayName = "Member"
 	}
 
 	roomName := WorkspaceRoomName(workspaceID)
@@ -210,6 +239,7 @@ func (h *Handler) endVoiceSession(c *gin.Context) {
 		httputil.InternalError(c, "failed to end voice session")
 		return
 	}
+	h.livekit.DeleteRoom(c.Request.Context(), workspaceID)
 	h.hub.Broadcast(workspaceID, "voice.session_ended", userID, gin.H{"workspace_id": workspaceID})
 	httputil.JSON(c, http.StatusOK, gin.H{"ended": true})
 }

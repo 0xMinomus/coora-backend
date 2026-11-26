@@ -53,6 +53,7 @@ func (h *Handler) createSchedule(c *gin.Context) {
 		StartsAt       time.Time `json:"starts_at"`
 		EndsAt         time.Time `json:"ends_at"`
 		LocationOrLink string    `json:"location_or_link"`
+		Color          string    `json:"color"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Title) == "" {
 		httputil.BadRequest(c, "validation_error", "title, starts_at, and ends_at are required")
@@ -60,8 +61,9 @@ func (h *Handler) createSchedule(c *gin.Context) {
 	}
 	if utf8.RuneCountInString(strings.TrimSpace(req.Title)) > 200 ||
 		utf8.RuneCountInString(strings.TrimSpace(req.Description)) > 5000 ||
-		utf8.RuneCountInString(strings.TrimSpace(req.LocationOrLink)) > 500 {
-		httputil.BadRequest(c, "validation_error", "title, description, or location_or_link exceeds maximum length")
+		utf8.RuneCountInString(strings.TrimSpace(req.LocationOrLink)) > 500 ||
+		utf8.RuneCountInString(strings.TrimSpace(req.Color)) > 32 {
+		httputil.BadRequest(c, "validation_error", "title, description, location_or_link, or color exceeds maximum length")
 		return
 	}
 	if !httputil.IsSafeURLOrText(req.LocationOrLink, false) {
@@ -74,7 +76,7 @@ func (h *Handler) createSchedule(c *gin.Context) {
 	}
 	wsID := c.Param("workspaceId")
 	userID := auth.UserID(c)
-	s, err := h.repo.CreateSchedule(c.Request.Context(), wsID, userID, req.Title, req.Description, req.LocationOrLink, req.StartsAt, req.EndsAt)
+	s, err := h.repo.CreateSchedule(c.Request.Context(), wsID, userID, req.Title, req.Description, req.LocationOrLink, req.Color, req.StartsAt, req.EndsAt)
 	if err != nil {
 		httputil.InternalError(c, "failed to create schedule")
 		return
@@ -86,12 +88,17 @@ func (h *Handler) createSchedule(c *gin.Context) {
 }
 
 func (h *Handler) updateSchedule(c *gin.Context) {
+	schedID := c.Param("scheduleId")
+	if !httputil.RequireUUID(c, schedID, "scheduleId") {
+		return
+	}
 	var req struct {
 		Title          *string    `json:"title"`
 		Description    *string    `json:"description"`
 		StartsAt       *time.Time `json:"starts_at"`
 		EndsAt         *time.Time `json:"ends_at"`
 		LocationOrLink *string    `json:"location_or_link"`
+		Color          *string    `json:"color"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
@@ -111,9 +118,13 @@ func (h *Handler) updateSchedule(c *gin.Context) {
 			return
 		}
 	}
+	if req.Color != nil && utf8.RuneCountInString(strings.TrimSpace(*req.Color)) > 32 {
+		httputil.BadRequest(c, "validation_error", "color exceeds 32 characters")
+		return
+	}
 	wsID := c.Param("workspaceId")
 	userID := auth.UserID(c)
-	s, err := h.repo.UpdateSchedule(c.Request.Context(), wsID, c.Param("scheduleId"), req.Title, req.Description, req.LocationOrLink, req.StartsAt, req.EndsAt)
+	s, err := h.repo.UpdateSchedule(c.Request.Context(), wsID, schedID, req.Title, req.Description, req.LocationOrLink, req.Color, req.StartsAt, req.EndsAt)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrScheduleNotFound):
@@ -134,6 +145,9 @@ func (h *Handler) updateSchedule(c *gin.Context) {
 func (h *Handler) deleteSchedule(c *gin.Context) {
 	wsID := c.Param("workspaceId")
 	schedID := c.Param("scheduleId")
+	if !httputil.RequireUUID(c, schedID, "scheduleId") {
+		return
+	}
 	if err := h.repo.DeleteSchedule(c.Request.Context(), wsID, schedID); err != nil {
 		if errors.Is(err, ErrScheduleNotFound) {
 			httputil.NotFound(c, "not_found", "schedule not found")
@@ -191,6 +205,9 @@ func (h *Handler) createAvailability(c *gin.Context) {
 func (h *Handler) deleteAvailability(c *gin.Context) {
 	wsID := c.Param("workspaceId")
 	availID := c.Param("availabilityId")
+	if !httputil.RequireUUID(c, availID, "availabilityId") {
+		return
+	}
 	if err := h.repo.DeleteAvailability(c.Request.Context(), wsID, availID, auth.UserID(c)); err != nil {
 		if errors.Is(err, ErrAvailabilityNotFound) {
 			httputil.NotFound(c, "not_found", "availability slot not found")
@@ -221,6 +238,9 @@ func (h *Handler) createReminder(c *gin.Context) {
 		httputil.BadRequest(c, "validation_error", "target_type (task|schedule), target_id, and remind_at are required")
 		return
 	}
+	if !httputil.RequireUUID(c, req.TargetID, "target_id") {
+		return
+	}
 	rm, err := h.repo.CreateReminder(c.Request.Context(), c.Param("workspaceId"), req.TargetType, req.TargetID, req.RemindAt)
 	if err != nil {
 		if errors.Is(err, ErrReminderTargetNotFound) {
@@ -234,6 +254,10 @@ func (h *Handler) createReminder(c *gin.Context) {
 }
 
 func (h *Handler) updateReminderStatus(c *gin.Context) {
+	reminderID := c.Param("reminderId")
+	if !httputil.RequireUUID(c, reminderID, "reminderId") {
+		return
+	}
 	var req struct {
 		DeliveryStatus string `json:"delivery_status"`
 	}
@@ -241,7 +265,7 @@ func (h *Handler) updateReminderStatus(c *gin.Context) {
 		httputil.BadRequest(c, "validation_error", "delivery_status must be pending, sent, or cancelled")
 		return
 	}
-	rm, err := h.repo.UpdateReminderStatus(c.Request.Context(), c.Param("workspaceId"), c.Param("reminderId"), req.DeliveryStatus)
+	rm, err := h.repo.UpdateReminderStatus(c.Request.Context(), c.Param("workspaceId"), reminderID, req.DeliveryStatus)
 	if err != nil {
 		if errors.Is(err, ErrReminderNotFound) {
 			httputil.NotFound(c, "not_found", "reminder not found")

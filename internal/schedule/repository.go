@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository interface {
 	ListSchedules(ctx context.Context, workspaceID string) ([]Schedule, error)
-	CreateSchedule(ctx context.Context, workspaceID, createdBy, title, description, location string, startsAt, endsAt time.Time) (Schedule, error)
-	UpdateSchedule(ctx context.Context, workspaceID, scheduleID string, title, description, location *string, startsAt, endsAt *time.Time) (Schedule, error)
+	CreateSchedule(ctx context.Context, workspaceID, createdBy, title, description, location, color string, startsAt, endsAt time.Time) (Schedule, error)
+	UpdateSchedule(ctx context.Context, workspaceID, scheduleID string, title, description, location, color *string, startsAt, endsAt *time.Time) (Schedule, error)
 	DeleteSchedule(ctx context.Context, workspaceID, scheduleID string) error
 
 	ListAvailabilities(ctx context.Context, workspaceID string) ([]Availability, error)
@@ -32,6 +33,7 @@ type scheduleRow struct {
 	StartsAt       time.Time `gorm:"column:starts_at"`
 	EndsAt         time.Time `gorm:"column:ends_at"`
 	LocationOrLink string    `gorm:"column:location_or_link"`
+	Color          string    `gorm:"column:color"`
 	CreatedBy      string    `gorm:"column:created_by"`
 	CreatedAt      time.Time `gorm:"column:created_at"`
 	UpdatedAt      time.Time `gorm:"column:updated_at"`
@@ -48,6 +50,7 @@ func (r scheduleRow) toDomain() Schedule {
 		StartsAt:       r.StartsAt,
 		EndsAt:         r.EndsAt,
 		LocationOrLink: r.LocationOrLink,
+		Color:          r.Color,
 		CreatedBy:      r.CreatedBy,
 		CreatedAt:      r.CreatedAt,
 		UpdatedAt:      r.UpdatedAt,
@@ -102,7 +105,7 @@ func NewGormRepository(db *gorm.DB) *GormRepository {
 
 func (r *GormRepository) ListSchedules(ctx context.Context, workspaceID string) ([]Schedule, error) {
 	var rows []scheduleRow
-	if err := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("starts_at ASC").Find(&rows).Error; err != nil {
+	if err := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("starts_at ASC").Limit(500).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]Schedule, 0, len(rows))
@@ -112,7 +115,7 @@ func (r *GormRepository) ListSchedules(ctx context.Context, workspaceID string) 
 	return out, nil
 }
 
-func (r *GormRepository) CreateSchedule(ctx context.Context, workspaceID, createdBy, title, description, location string, startsAt, endsAt time.Time) (Schedule, error) {
+func (r *GormRepository) CreateSchedule(ctx context.Context, workspaceID, createdBy, title, description, location, color string, startsAt, endsAt time.Time) (Schedule, error) {
 	row := scheduleRow{
 		WorkspaceID:    workspaceID,
 		Title:          strings.TrimSpace(title),
@@ -120,6 +123,7 @@ func (r *GormRepository) CreateSchedule(ctx context.Context, workspaceID, create
 		StartsAt:       startsAt.UTC(),
 		EndsAt:         endsAt.UTC(),
 		LocationOrLink: strings.TrimSpace(location),
+		Color:          strings.TrimSpace(color),
 		CreatedBy:      createdBy,
 	}
 	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
@@ -128,7 +132,7 @@ func (r *GormRepository) CreateSchedule(ctx context.Context, workspaceID, create
 	return row.toDomain(), nil
 }
 
-func (r *GormRepository) UpdateSchedule(ctx context.Context, workspaceID, scheduleID string, title, description, location *string, startsAt, endsAt *time.Time) (Schedule, error) {
+func (r *GormRepository) UpdateSchedule(ctx context.Context, workspaceID, scheduleID string, title, description, location, color *string, startsAt, endsAt *time.Time) (Schedule, error) {
 	var row scheduleRow
 	err := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, scheduleID).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -147,6 +151,9 @@ func (r *GormRepository) UpdateSchedule(ctx context.Context, workspaceID, schedu
 	if location != nil {
 		row.LocationOrLink = strings.TrimSpace(*location)
 	}
+	if color != nil {
+		row.Color = strings.TrimSpace(*color)
+	}
 	if startsAt != nil {
 		row.StartsAt = startsAt.UTC()
 	}
@@ -157,7 +164,9 @@ func (r *GormRepository) UpdateSchedule(ctx context.Context, workspaceID, schedu
 		return Schedule{}, ErrInvalidTimeRange
 	}
 
-	if err := r.db.WithContext(ctx).Model(&scheduleRow{}).
+	var updated scheduleRow
+	if err := r.db.WithContext(ctx).Model(&updated).
+		Clauses(clause.Returning{}).
 		Where("workspace_id = ? AND id = ?", workspaceID, scheduleID).
 		Updates(map[string]any{
 			"title":            row.Title,
@@ -165,14 +174,12 @@ func (r *GormRepository) UpdateSchedule(ctx context.Context, workspaceID, schedu
 			"starts_at":        row.StartsAt,
 			"ends_at":          row.EndsAt,
 			"location_or_link": row.LocationOrLink,
+			"color":            row.Color,
 			"updated_at":       gorm.Expr("NOW()"),
 		}).Error; err != nil {
 		return Schedule{}, err
 	}
-	if err := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, scheduleID).First(&row).Error; err != nil {
-		return Schedule{}, err
-	}
-	return row.toDomain(), nil
+	return updated.toDomain(), nil
 }
 
 func (r *GormRepository) DeleteSchedule(ctx context.Context, workspaceID, scheduleID string) error {
@@ -194,6 +201,7 @@ func (r *GormRepository) ListAvailabilities(ctx context.Context, workspaceID str
 		Joins("JOIN users u ON u.id = sa.user_id").
 		Where("sa.workspace_id = ?", workspaceID).
 		Order("sa.slot_start ASC").
+		Limit(500).
 		Scan(&out).Error
 	return out, err
 }
@@ -238,7 +246,7 @@ func (r *GormRepository) DeleteAvailability(ctx context.Context, workspaceID, av
 
 func (r *GormRepository) ListReminders(ctx context.Context, workspaceID string) ([]Reminder, error) {
 	var rows []reminderRow
-	if err := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("remind_at ASC").Find(&rows).Error; err != nil {
+	if err := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("remind_at ASC").Limit(500).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]Reminder, 0, len(rows))
@@ -289,8 +297,12 @@ func (r *GormRepository) UpdateReminderStatus(ctx context.Context, workspaceID, 
 	}
 	if status == "sent" {
 		updates["sent_at"] = gorm.Expr("COALESCE(sent_at, NOW())")
+	} else {
+		updates["sent_at"] = nil
 	}
-	res := r.db.WithContext(ctx).Model(&reminderRow{}).
+	var row reminderRow
+	res := r.db.WithContext(ctx).Model(&row).
+		Clauses(clause.Returning{}).
 		Where("workspace_id = ? AND id = ?", workspaceID, reminderID).
 		Updates(updates)
 	if res.Error != nil {
@@ -298,10 +310,6 @@ func (r *GormRepository) UpdateReminderStatus(ctx context.Context, workspaceID, 
 	}
 	if res.RowsAffected == 0 {
 		return Reminder{}, ErrReminderNotFound
-	}
-	var row reminderRow
-	if err := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, reminderID).First(&row).Error; err != nil {
-		return Reminder{}, err
 	}
 	return row.toDomain(), nil
 }

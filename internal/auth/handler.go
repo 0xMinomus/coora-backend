@@ -47,6 +47,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
 	protected.GET("/me", h.me)
 	protected.PATCH("/me", h.updateMe)
 	protected.DELETE("/me", h.deleteMe)
+	protected.POST("/ws-ticket", h.issueWSTicket)
 }
 
 func (h *Handler) googleIDTokenLogin(c *gin.Context) {
@@ -73,16 +74,7 @@ func (h *Handler) googleIDTokenLogin(c *gin.Context) {
 }
 
 func (h *Handler) googleLoginURL(c *gin.Context) {
-	authURL, err := h.svc.BuildGoogleLoginURL(c.Query("redirect_to"))
-	if err != nil {
-		if errors.Is(err, ErrGoogleUnconfigured) {
-			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
-			return
-		}
-		httputil.InternalError(c, "failed to build Google login URL")
-		return
-	}
-	httputil.JSON(c, http.StatusOK, gin.H{"auth_url": authURL})
+	httputil.Error(c, http.StatusGone, "endpoint_deprecated", "use GET /api/v1/auth/google/start for browser-bound OAuth login", nil)
 }
 
 func isSecureRequest(c *gin.Context) bool {
@@ -102,19 +94,33 @@ func setOAuthCookie(c *gin.Context, name, value string, maxAge int) {
 }
 
 func (h *Handler) googleLoginStart(c *gin.Context) {
+	method := strings.TrimSpace(c.Query("code_challenge_method"))
+	challenge := strings.TrimSpace(c.Query("code_challenge"))
+	if method != "" && !strings.EqualFold(method, "S256") {
+		httputil.BadRequest(c, "validation_error", "code_challenge_method must be S256")
+		return
+	}
+	if challenge != "" && method == "" {
+		httputil.BadRequest(c, "validation_error", "code_challenge_method=S256 is required with code_challenge")
+		return
+	}
+
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
 		httputil.InternalError(c, "failed to start Google login")
 		return
 	}
 	cookieSecret := base64.RawURLEncoding.EncodeToString(buf)
-	authURL, err := h.svc.BuildGoogleLoginURLWithBinding(c.Query("redirect_to"), HashToken(cookieSecret))
+	authURL, err := h.svc.BuildGoogleLoginURLWithBinding(c.Query("redirect_to"), HashToken(cookieSecret), challenge)
 	if err != nil {
-		if errors.Is(err, ErrGoogleUnconfigured) {
+		switch {
+		case errors.Is(err, ErrGoogleUnconfigured):
 			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
-			return
+		case errors.Is(err, ErrValidation):
+			httputil.BadRequest(c, "validation_error", err.Error())
+		default:
+			httputil.InternalError(c, "failed to start Google login")
 		}
-		httputil.InternalError(c, "failed to start Google login")
 		return
 	}
 	setOAuthCookie(c, oauthLoginCookieName, cookieSecret, 600)
@@ -148,13 +154,14 @@ func (h *Handler) GoogleLoginCallback(c *gin.Context) {
 
 func (h *Handler) googleLoginExchange(c *gin.Context) {
 	var req struct {
-		Code string `json:"code"`
+		Code         string `json:"code"`
+		CodeVerifier string `json:"code_verifier"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Code) == "" {
 		httputil.BadRequest(c, "validation_error", "code is required")
 		return
 	}
-	res, err := h.svc.ExchangeGoogleLoginCode(c.Request.Context(), req.Code)
+	res, err := h.svc.ExchangeGoogleLoginCode(c.Request.Context(), req.Code, req.CodeVerifier)
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
 			httputil.Unauthorized(c, "invalid_code", "login code is invalid, expired, or already used")
@@ -264,11 +271,15 @@ func (h *Handler) me(c *gin.Context) {
 
 func (h *Handler) updateMe(c *gin.Context) {
 	var req struct {
-		DisplayName string `json:"display_name"`
-		AvatarURL   string `json:"avatar_url"`
+		DisplayName *string `json:"display_name"`
+		AvatarURL   *string `json:"avatar_url"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	if req.DisplayName == nil && req.AvatarURL == nil {
+		httputil.BadRequest(c, "validation_error", "display_name or avatar_url is required")
 		return
 	}
 	u, err := h.svc.UpdateProfile(c.Request.Context(), UserID(c), req.DisplayName, req.AvatarURL)
@@ -284,6 +295,18 @@ func (h *Handler) updateMe(c *gin.Context) {
 		return
 	}
 	httputil.JSON(c, http.StatusOK, u)
+}
+
+func (h *Handler) issueWSTicket(c *gin.Context) {
+	ticket, err := h.svc.IssueWSTicket(c.Request.Context(), UserID(c))
+	if err != nil {
+		httputil.InternalError(c, "failed to issue realtime ticket")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{
+		"ticket":     ticket,
+		"expires_in": 30,
+	})
 }
 
 func (h *Handler) deleteMe(c *gin.Context) {

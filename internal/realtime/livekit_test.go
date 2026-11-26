@@ -315,7 +315,7 @@ func TestSecurityHubEvictionOriginAndVoiceEndRBAC(t *testing.T) {
 	members := stubMembers{"ws-1:u1": true}
 	voiceRepo := newMemVoiceRepo()
 	h := NewHandler(hub, tm, members, NewLiveKitSigner("wss://lk.example.com", "k", "s"), voiceRepo)
-	h.SetSecurityOptions([]string{"https://app.coora.tech"}, nil)
+	h.SetSecurityOptions([]string{"https://app.coora.tech"}, nil, nil)
 
 	r := gin.New()
 	api := r.Group("/api/v1")
@@ -356,4 +356,20 @@ func TestSecurityHubEvictionOriginAndVoiceEndRBAC(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for owner calling voice/end, got %d", res.StatusCode)
 	}
+}
+
+func TestHubConcurrentBroadcastUnregisterNoPanic(t *testing.T) {
+	hub := NewHub()
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			uid := "u-" + string(rune('a'+id%10))
+			c := hub.Register("ws-stress", uid, nil)
+			hub.Broadcast("ws-stress", "chat.message_created", uid, map[string]int{"i": id})
+			hub.Unregister(c)
+		}(i)
+	}
+	wg.Wait()
 }

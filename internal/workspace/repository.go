@@ -18,7 +18,7 @@ type Repository interface {
 	Create(ctx context.Context, userID, name, description string) (Workspace, error)
 	ListForUser(ctx context.Context, userID string) ([]Workspace, error)
 	GetForUser(ctx context.Context, workspaceID, userID string) (Workspace, error)
-	Update(ctx context.Context, workspaceID, name, description string) (Workspace, error)
+	Update(ctx context.Context, workspaceID, actorUserID string, name, description *string) (Workspace, error)
 	Delete(ctx context.Context, workspaceID string) error
 
 	GetMemberRole(ctx context.Context, workspaceID, userID string) (string, error)
@@ -116,6 +116,7 @@ func (r *GormRepository) ListForUser(ctx context.Context, userID string) ([]Work
 		Joins("JOIN workspace_members wm ON wm.workspace_id = w.id").
 		Where("wm.user_id = ?", userID).
 		Order("w.updated_at DESC").
+		Limit(200).
 		Scan(&out).Error
 	return out, err
 }
@@ -138,13 +139,17 @@ func (r *GormRepository) GetForUser(ctx context.Context, workspaceID, userID str
 	return ws, nil
 }
 
-func (r *GormRepository) Update(ctx context.Context, workspaceID, name, description string) (Workspace, error) {
+func (r *GormRepository) Update(ctx context.Context, workspaceID, actorUserID string, name, description *string) (Workspace, error) {
 	updates := map[string]any{
-		"description": strings.TrimSpace(description),
-		"updated_at":  gorm.Expr("NOW()"),
+		"updated_at": gorm.Expr("NOW()"),
 	}
-	if trimmed := strings.TrimSpace(name); trimmed != "" {
-		updates["name"] = trimmed
+	if name != nil {
+		if trimmed := strings.TrimSpace(*name); trimmed != "" {
+			updates["name"] = trimmed
+		}
+	}
+	if description != nil {
+		updates["description"] = strings.TrimSpace(*description)
 	}
 	res := r.db.WithContext(ctx).Model(&workspaceRow{}).Where("id = ?", workspaceID).Updates(updates)
 	if res.Error != nil {
@@ -153,18 +158,7 @@ func (r *GormRepository) Update(ctx context.Context, workspaceID, name, descript
 	if res.RowsAffected == 0 {
 		return Workspace{}, ErrWorkspaceNotFound
 	}
-	var row workspaceRow
-	if err := r.db.WithContext(ctx).Where("id = ?", workspaceID).First(&row).Error; err != nil {
-		return Workspace{}, err
-	}
-	return Workspace{
-		ID:          row.ID,
-		Name:        row.Name,
-		Description: row.Description,
-		CreatedBy:   row.CreatedBy,
-		CreatedAt:   row.CreatedAt,
-		UpdatedAt:   row.UpdatedAt,
-	}, nil
+	return r.GetForUser(ctx, workspaceID, actorUserID)
 }
 
 func (r *GormRepository) Delete(ctx context.Context, workspaceID string) error {
@@ -210,53 +204,70 @@ func (r *GormRepository) ListMembers(ctx context.Context, workspaceID string) ([
 		Joins("JOIN users u ON u.id = wm.user_id").
 		Where("wm.workspace_id = ?", workspaceID).
 		Order("wm.joined_at ASC").
+		Limit(200).
 		Scan(&out).Error
 	return out, err
 }
 
 func (r *GormRepository) UpdateMemberRole(ctx context.Context, workspaceID, targetUserID, role string) error {
-	res := r.db.WithContext(ctx).
-		Model(&memberRow{}).
-		Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
-		Update("role", role)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrMemberNotFound
-	}
-	return nil
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var owners []memberRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("workspace_id = ? AND role = 'owner'", workspaceID).
+			Find(&owners).Error; err != nil {
+			return err
+		}
+		var target memberRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
+			First(&target).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrMemberNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if target.Role == "owner" && role != "owner" && len(owners) <= 1 {
+			return ErrCannotRemoveOwner
+		}
+		return tx.Model(&memberRow{}).
+			Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
+			Update("role", role).Error
+	})
 }
 
 func (r *GormRepository) RemoveMember(ctx context.Context, workspaceID, targetUserID string) error {
-	var m memberRow
-	err := r.db.WithContext(ctx).
-		Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
-		First(&m).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrMemberNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if m.Role == "owner" {
-		var ownerCount int64
-		if err := r.db.WithContext(ctx).
-			Model(&memberRow{}).
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var owners []memberRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("workspace_id = ? AND role = 'owner'", workspaceID).
-			Count(&ownerCount).Error; err != nil {
+			Find(&owners).Error; err != nil {
 			return err
 		}
-		if ownerCount <= 1 {
+		var m memberRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
+			First(&m).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrMemberNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if m.Role == "owner" && len(owners) <= 1 {
 			return ErrCannotRemoveOwner
 		}
-	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("workspace_id = ? AND user_id = ?", workspaceID, targetUserID).
 			Delete(&memberRow{}).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`DELETE FROM voice_participants WHERE workspace_id = ? AND user_id = ?`, workspaceID, targetUserID).Error
+		if err := tx.Exec(`DELETE FROM voice_participants WHERE workspace_id = ? AND user_id = ?`, workspaceID, targetUserID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`DELETE FROM schedule_availabilities WHERE workspace_id = ? AND user_id = ?`, workspaceID, targetUserID).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`UPDATE tasks SET assignee_id = NULL WHERE workspace_id = ? AND assignee_id = ?`, workspaceID, targetUserID).Error
 	})
 }
 
@@ -309,6 +320,7 @@ func (r *GormRepository) ListInvitations(ctx context.Context, workspaceID string
 	err := r.db.WithContext(ctx).
 		Where("workspace_id = ?", workspaceID).
 		Order("created_at DESC").
+		Limit(200).
 		Find(&rows).Error
 	if err != nil {
 		return nil, err

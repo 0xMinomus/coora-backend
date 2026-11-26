@@ -74,23 +74,61 @@ func (r *GormRepository) GetSummary(ctx context.Context, userID string, includeC
 func (r *GormRepository) loadWorkspaces(ctx context.Context, userID string) ([]WorkspaceSummary, map[string]string, error) {
 	var rows []WorkspaceSummary
 	err := r.db.WithContext(ctx).Raw(`
+		WITH my_spaces AS (
+			SELECT w.id, w.name, w.description, wm.role AS my_role, w.created_at
+			FROM workspaces w
+			JOIN workspace_members wm ON wm.workspace_id = w.id
+			WHERE wm.user_id = ?
+		),
+		member_counts AS (
+			SELECT m.workspace_id, COUNT(*) AS member_count
+			FROM workspace_members m
+			JOIN my_spaces ms ON ms.id = m.workspace_id
+			GROUP BY m.workspace_id
+		),
+		task_counts AS (
+			SELECT t.workspace_id,
+				COUNT(*) AS total_tasks,
+				COUNT(*) FILTER (WHERE t.status = 'not_started') AS not_started_tasks,
+				COUNT(*) FILTER (WHERE t.status = 'in_progress') AS in_progress_tasks,
+				COUNT(*) FILTER (WHERE t.status = 'completed') AS completed_tasks
+			FROM tasks t
+			JOIN my_spaces ms ON ms.id = t.workspace_id
+			GROUP BY t.workspace_id
+		),
+		blocker_counts AS (
+			SELECT tc.workspace_id, COUNT(*) AS open_blockers
+			FROM task_checkins tc
+			JOIN my_spaces ms ON ms.id = tc.workspace_id
+			WHERE (tc.has_blocker = TRUE OR tc.needs_help = TRUE)
+			  AND tc.blocker_status IN ('open', 'acknowledged')
+			GROUP BY tc.workspace_id
+		),
+		voice_counts AS (
+			SELECT vp.workspace_id, COUNT(*) AS active_voice_count
+			FROM voice_participants vp
+			JOIN my_spaces ms ON ms.id = vp.workspace_id
+			GROUP BY vp.workspace_id
+		)
 		SELECT
-			w.id,
-			w.name,
-			w.description,
-			wm.role AS my_role,
-			w.created_at,
-			(SELECT COUNT(*) FROM workspace_members m WHERE m.workspace_id = w.id) AS member_count,
-			(SELECT COUNT(*) FROM tasks t WHERE t.workspace_id = w.id) AS total_tasks,
-			(SELECT COUNT(*) FROM tasks t WHERE t.workspace_id = w.id AND t.status = 'not_started') AS not_started_tasks,
-			(SELECT COUNT(*) FROM tasks t WHERE t.workspace_id = w.id AND t.status = 'in_progress') AS in_progress_tasks,
-			(SELECT COUNT(*) FROM tasks t WHERE t.workspace_id = w.id AND t.status = 'completed') AS completed_tasks,
-			(SELECT COUNT(*) FROM task_checkins tc WHERE tc.workspace_id = w.id AND (tc.has_blocker = TRUE OR tc.needs_help = TRUE) AND tc.blocker_status IN ('open', 'acknowledged')) AS open_blockers,
-			(SELECT COUNT(*) FROM voice_participants vp WHERE vp.workspace_id = w.id) AS active_voice_count
-		FROM workspaces w
-		JOIN workspace_members wm ON wm.workspace_id = w.id
-		WHERE wm.user_id = ?
-		ORDER BY w.created_at DESC
+			ms.id,
+			ms.name,
+			ms.description,
+			ms.my_role,
+			ms.created_at,
+			COALESCE(mc.member_count, 0) AS member_count,
+			COALESCE(tc.total_tasks, 0) AS total_tasks,
+			COALESCE(tc.not_started_tasks, 0) AS not_started_tasks,
+			COALESCE(tc.in_progress_tasks, 0) AS in_progress_tasks,
+			COALESCE(tc.completed_tasks, 0) AS completed_tasks,
+			COALESCE(bc.open_blockers, 0) AS open_blockers,
+			COALESCE(vc.active_voice_count, 0) AS active_voice_count
+		FROM my_spaces ms
+		LEFT JOIN member_counts mc ON mc.workspace_id = ms.id
+		LEFT JOIN task_counts tc ON tc.workspace_id = ms.id
+		LEFT JOIN blocker_counts bc ON bc.workspace_id = ms.id
+		LEFT JOIN voice_counts vc ON vc.workspace_id = ms.id
+		ORDER BY ms.created_at DESC
 	`, userID).Scan(&rows).Error
 	if err != nil {
 		return nil, nil, err
@@ -152,7 +190,7 @@ func (r *GormRepository) loadMyTasks(ctx context.Context, userID string, wsIDs [
 		q = q.Where("status <> 'completed'")
 	}
 	var rows []row
-	if err := q.Order("due_at ASC NULLS LAST, created_at ASC").Find(&rows).Error; err != nil {
+	if err := q.Order("due_at ASC NULLS LAST, created_at ASC").Limit(100).Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, item := range rows {

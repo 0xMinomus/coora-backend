@@ -51,26 +51,23 @@ func (h *Handler) listTasks(c *gin.Context) {
 	assigneeFilter := strings.TrimSpace(c.Query("assignee_id"))
 	if assigneeFilter == "me" {
 		assigneeFilter = auth.UserID(c)
+	} else if assigneeFilter != "" && !httputil.RequireUUID(c, assigneeFilter, "assignee_id") {
+		return
 	}
-	tasks, err := h.repo.List(c.Request.Context(), c.Param("workspaceId"), statusFilter)
+	tasks, err := h.repo.List(c.Request.Context(), c.Param("workspaceId"), statusFilter, assigneeFilter)
 	if err != nil {
 		httputil.InternalError(c, "failed to list tasks")
 		return
-	}
-	if assigneeFilter != "" {
-		filtered := make([]Task, 0, len(tasks))
-		for _, t := range tasks {
-			if t.AssigneeID != nil && *t.AssigneeID == assigneeFilter {
-				filtered = append(filtered, t)
-			}
-		}
-		tasks = filtered
 	}
 	httputil.JSON(c, http.StatusOK, tasks)
 }
 
 func (h *Handler) getTask(c *gin.Context) {
-	t, err := h.repo.Get(c.Request.Context(), c.Param("workspaceId"), c.Param("taskId"))
+	taskID := c.Param("taskId")
+	if !httputil.RequireUUID(c, taskID, "taskId") {
+		return
+	}
+	t, err := h.repo.Get(c.Request.Context(), c.Param("workspaceId"), taskID)
 	if err != nil {
 		if errors.Is(err, ErrTaskNotFound) {
 			httputil.NotFound(c, "not_found", "task not found")
@@ -126,6 +123,9 @@ func (h *Handler) createTask(c *gin.Context) {
 
 	wsID := c.Param("workspaceId")
 	if req.AssigneeID != nil && *req.AssigneeID != "" {
+		if !httputil.RequireUUID(c, *req.AssigneeID, "assignee_id") {
+			return
+		}
 		ok, err := h.repo.IsWorkspaceMember(c.Request.Context(), wsID, *req.AssigneeID)
 		if err != nil {
 			httputil.InternalError(c, "failed to validate assignee")
@@ -205,7 +205,18 @@ func (h *Handler) updateTask(c *gin.Context) {
 	}
 
 	wsID := c.Param("workspaceId")
+	taskID := c.Param("taskId")
+	if !httputil.RequireUUID(c, taskID, "taskId") {
+		return
+	}
+	var prevAssigneeID *string
 	if !req.ClearAssignee && req.AssigneeID != nil && *req.AssigneeID != "" {
+		if !httputil.RequireUUID(c, *req.AssigneeID, "assignee_id") {
+			return
+		}
+		if curTask, gErr := h.repo.Get(c.Request.Context(), wsID, taskID); gErr == nil {
+			prevAssigneeID = curTask.AssigneeID
+		}
 		ok, err := h.repo.IsWorkspaceMember(c.Request.Context(), wsID, *req.AssigneeID)
 		if err != nil {
 			httputil.InternalError(c, "failed to validate assignee")
@@ -217,7 +228,7 @@ func (h *Handler) updateTask(c *gin.Context) {
 		}
 	}
 
-	updated, err := h.repo.Update(c.Request.Context(), wsID, c.Param("taskId"), UpdateInput{
+	updated, err := h.repo.Update(c.Request.Context(), wsID, taskID, UpdateInput{
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      req.Status,
@@ -246,8 +257,10 @@ func (h *Handler) updateTask(c *gin.Context) {
 		if updated.Status == StatusCompleted || req.DueAt != nil || req.ClearDueAt {
 			h.hook.OnTaskCompletedOrDeadlineChanged(c.Request.Context(), wsID, updated.ID)
 		}
-		if req.AssigneeID != nil && *req.AssigneeID != "" {
-			h.hook.OnTaskAssigned(c.Request.Context(), updated, auth.UserID(c))
+		if !req.ClearAssignee && req.AssigneeID != nil && *req.AssigneeID != "" {
+			if prevAssigneeID == nil || *prevAssigneeID != *req.AssigneeID {
+				h.hook.OnTaskAssigned(c.Request.Context(), updated, auth.UserID(c))
+			}
 		}
 	}
 	if h.broadcaster != nil {
@@ -259,6 +272,9 @@ func (h *Handler) updateTask(c *gin.Context) {
 func (h *Handler) deleteTask(c *gin.Context) {
 	wsID := c.Param("workspaceId")
 	taskID := c.Param("taskId")
+	if !httputil.RequireUUID(c, taskID, "taskId") {
+		return
+	}
 	if err := h.repo.Delete(c.Request.Context(), wsID, taskID); err != nil {
 		if errors.Is(err, ErrTaskNotFound) {
 			httputil.NotFound(c, "not_found", "task not found")

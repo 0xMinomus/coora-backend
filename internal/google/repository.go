@@ -2,7 +2,12 @@ package google
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -21,6 +26,8 @@ type Repository interface {
 
 	GetUserLoginIdentity(ctx context.Context, userID string) (email, authProvider string, err error)
 	ConsumeOAuthStateNonce(ctx context.Context, nonceHash string, expiresAt time.Time) (bool, error)
+	CreateOAuthTicket(ctx context.Context, userID string, ttl time.Duration) (string, error)
+	ConsumeOAuthTicket(ctx context.Context, plainTicket string) (string, error)
 }
 
 type oauthConnRow struct {
@@ -68,9 +75,8 @@ func (r fileLinkRow) toDomain() FileLink {
 		SharedAnyone: r.SharedAnyone,
 		CreatedAt:    r.CreatedAt,
 	}
-	if kind, ok := FileKinds[out.FileType]; ok {
-		out.PreviewURL = kind.EditBase + out.GoogleFileID + "/preview"
-	}
+	_, _, previewURL := BuildGoogleFileURLs(out.FileType, out.GoogleFileID)
+	out.PreviewURL = previewURL
 	return out
 }
 
@@ -179,6 +185,7 @@ func (r *GormRepository) ListFileLinks(ctx context.Context, workspaceID string) 
 	if err := r.db.WithContext(ctx).
 		Where("workspace_id = ?", workspaceID).
 		Order("created_at DESC").
+		Limit(200).
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -241,4 +248,65 @@ func (r *GormRepository) ConsumeOAuthStateNonce(ctx context.Context, nonceHash s
 		return false, res.Error
 	}
 	return res.RowsAffected > 0, nil
+}
+
+func hashTicketSecret(plain string) string {
+	sum := sha256.Sum256([]byte(plain))
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *GormRepository) CreateOAuthTicket(ctx context.Context, userID string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
+	}
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	plain := base64.RawURLEncoding.EncodeToString(buf)
+	_ = r.db.WithContext(ctx).Exec(`DELETE FROM auth_ephemeral_tickets WHERE expires_at < NOW()`).Error
+	if err := r.db.WithContext(ctx).Exec(
+		`INSERT INTO auth_ephemeral_tickets (ticket_hash, purpose, user_id, expires_at) VALUES (?, 'drive_oauth', ?, ?)`,
+		hashTicketSecret(plain), userID, time.Now().UTC().Add(ttl),
+	).Error; err != nil {
+		return "", err
+	}
+	return plain, nil
+}
+
+func (r *GormRepository) ConsumeOAuthTicket(ctx context.Context, plainTicket string) (string, error) {
+	plainTicket = strings.TrimSpace(plainTicket)
+	if plainTicket == "" {
+		return "", ErrInvalidTicket
+	}
+	var userID string
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row struct {
+			UserID    string     `gorm:"column:user_id"`
+			ExpiresAt time.Time  `gorm:"column:expires_at"`
+			UsedAt    *time.Time `gorm:"column:used_at"`
+		}
+		res := tx.Raw(
+			`SELECT user_id, expires_at, used_at FROM auth_ephemeral_tickets WHERE ticket_hash = ? AND purpose = 'drive_oauth' FOR UPDATE`,
+			hashTicketSecret(plainTicket),
+		).Scan(&row)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 || row.UsedAt != nil || time.Now().UTC().After(row.ExpiresAt) {
+			return ErrInvalidTicket
+		}
+		if err := tx.Exec(
+			`UPDATE auth_ephemeral_tickets SET used_at = NOW() WHERE ticket_hash = ?`,
+			hashTicketSecret(plainTicket),
+		).Error; err != nil {
+			return err
+		}
+		userID = row.UserID
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return userID, nil
 }

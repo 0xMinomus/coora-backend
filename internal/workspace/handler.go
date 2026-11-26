@@ -92,14 +92,22 @@ func (h *Handler) getWorkspace(c *gin.Context) {
 
 func (h *Handler) updateWorkspace(c *gin.Context) {
 	var req struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
 		return
 	}
-	ws, err := h.repo.Update(c.Request.Context(), c.Param("workspaceId"), req.Name, req.Description)
+	if req.Name == nil && req.Description == nil {
+		httputil.BadRequest(c, "validation_error", "name or description is required")
+		return
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
+		httputil.BadRequest(c, "validation_error", "workspace name cannot be empty")
+		return
+	}
+	ws, err := h.repo.Update(c.Request.Context(), c.Param("workspaceId"), auth.UserID(c), req.Name, req.Description)
 	if err != nil {
 		if errors.Is(err, ErrWorkspaceNotFound) {
 			httputil.NotFound(c, "not_found", "workspace not found")
@@ -137,6 +145,10 @@ func (h *Handler) listMembers(c *gin.Context) {
 }
 
 func (h *Handler) updateMemberRole(c *gin.Context) {
+	targetUserID := c.Param("userId")
+	if !httputil.RequireUUID(c, targetUserID, "userId") {
+		return
+	}
 	var req struct {
 		Role string `json:"role"`
 	}
@@ -144,12 +156,15 @@ func (h *Handler) updateMemberRole(c *gin.Context) {
 		httputil.BadRequest(c, "validation_error", "role must be owner or member")
 		return
 	}
-	if err := h.repo.UpdateMemberRole(c.Request.Context(), c.Param("workspaceId"), c.Param("userId"), req.Role); err != nil {
-		if errors.Is(err, ErrMemberNotFound) {
+	if err := h.repo.UpdateMemberRole(c.Request.Context(), c.Param("workspaceId"), targetUserID, req.Role); err != nil {
+		switch {
+		case errors.Is(err, ErrMemberNotFound):
 			httputil.NotFound(c, "not_found", "member not found")
-			return
+		case errors.Is(err, ErrCannotRemoveOwner):
+			httputil.Conflict(c, "last_owner", err.Error())
+		default:
+			httputil.InternalError(c, "failed to update member role")
 		}
-		httputil.InternalError(c, "failed to update member role")
 		return
 	}
 	httputil.JSON(c, http.StatusOK, gin.H{"updated": true})
@@ -159,6 +174,9 @@ func (h *Handler) removeMember(c *gin.Context) {
 	role, _ := c.Get(ContextRoleKey)
 	wsID := c.Param("workspaceId")
 	targetID := c.Param("userId")
+	if !httputil.RequireUUID(c, targetID, "userId") {
+		return
+	}
 	if role != "owner" && targetID != auth.UserID(c) {
 		httputil.Forbidden(c, "forbidden", "only workspace owner can remove other members")
 		return
@@ -212,7 +230,11 @@ func (h *Handler) listInvitations(c *gin.Context) {
 }
 
 func (h *Handler) revokeInvitation(c *gin.Context) {
-	if err := h.repo.RevokeInvitation(c.Request.Context(), c.Param("workspaceId"), c.Param("invitationId")); err != nil {
+	invID := c.Param("invitationId")
+	if !httputil.RequireUUID(c, invID, "invitationId") {
+		return
+	}
+	if err := h.repo.RevokeInvitation(c.Request.Context(), c.Param("workspaceId"), invID); err != nil {
 		if errors.Is(err, ErrInvitationInvalid) {
 			httputil.NotFound(c, "not_found", "active invitation not found")
 			return

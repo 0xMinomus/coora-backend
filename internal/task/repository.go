@@ -12,7 +12,7 @@ import (
 )
 
 type Repository interface {
-	List(ctx context.Context, workspaceID, statusFilter string) ([]Task, error)
+	List(ctx context.Context, workspaceID, statusFilter, assigneeFilter string) ([]Task, error)
 	Get(ctx context.Context, workspaceID, taskID string) (Task, error)
 	Create(ctx context.Context, in CreateInput) (Task, error)
 	Update(ctx context.Context, workspaceID, taskID string, in UpdateInput) (Task, error)
@@ -156,13 +156,16 @@ func (r *GormRepository) IsWorkspaceMember(ctx context.Context, workspaceID, use
 	return count > 0, err
 }
 
-func (r *GormRepository) List(ctx context.Context, workspaceID, statusFilter string) ([]Task, error) {
+func (r *GormRepository) List(ctx context.Context, workspaceID, statusFilter, assigneeFilter string) ([]Task, error) {
 	q := r.db.WithContext(ctx).Where("workspace_id = ?", workspaceID)
 	if statusFilter != "" {
 		q = q.Where("status = ?", statusFilter)
 	}
+	if assigneeFilter != "" {
+		q = q.Where("assignee_id = ?", assigneeFilter)
+	}
 	var rows []taskRow
-	if err := q.Order("status ASC, position ASC, created_at ASC").Find(&rows).Error; err != nil {
+	if err := q.Order("status ASC, position ASC, created_at ASC").Limit(500).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]Task, 0, len(rows))

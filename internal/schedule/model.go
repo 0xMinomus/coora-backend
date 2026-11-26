@@ -21,6 +21,7 @@ type Schedule struct {
 	StartsAt       time.Time `json:"starts_at"`
 	EndsAt         time.Time `json:"ends_at"`
 	LocationOrLink string    `json:"location_or_link"`
+	Color          string    `json:"color"`
 	CreatedBy      string    `json:"created_by"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`

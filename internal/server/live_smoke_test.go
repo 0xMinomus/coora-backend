@@ -132,10 +132,10 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	code1 := "smoke-login-code-1-" + tag
 	code2 := "smoke-login-code-2-" + tag
 	exp := time.Now().UTC().Add(5 * time.Minute)
-	if err := authRepo.SaveGoogleLoginCode(ctx, u1.ID, auth.HashToken(code1), exp); err != nil {
+	if err := authRepo.SaveGoogleLoginCode(ctx, u1.ID, auth.HashToken(code1), "", exp); err != nil {
 		t.Fatalf("SaveGoogleLoginCode 1 failed: %v", err)
 	}
-	if err := authRepo.SaveGoogleLoginCode(ctx, u2.ID, auth.HashToken(code2), exp); err != nil {
+	if err := authRepo.SaveGoogleLoginCode(ctx, u2.ID, auth.HashToken(code2), "", exp); err != nil {
 		t.Fatalf("SaveGoogleLoginCode 2 failed: %v", err)
 	}
 

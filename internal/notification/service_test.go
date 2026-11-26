@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
+	"github.com/0xMinomus/coora-backend/internal/webpush"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -20,6 +21,7 @@ type memNotifRepo struct {
 	items     []Notification
 	dueTasks  []DueTask
 	reminders []DueReminder
+	pushSubs  map[string][]webpush.Subscription
 }
 
 func (m *memNotifRepo) CreateIdempotent(_ context.Context, in CreateInput) (bool, error) {
@@ -129,6 +131,47 @@ func (m *memNotifRepo) CancelTaskReminders(_ context.Context, _, _ string) error
 	return nil
 }
 
+func (m *memNotifRepo) UpsertPushSubscription(_ context.Context, userID, endpoint, p256dh, authSecret, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pushSubs == nil {
+		m.pushSubs = make(map[string][]webpush.Subscription)
+	}
+	m.pushSubs[userID] = append(m.pushSubs[userID], webpush.Subscription{Endpoint: endpoint, P256DH: p256dh, AuthSecret: authSecret})
+	return nil
+}
+
+func (m *memNotifRepo) DeletePushSubscription(_ context.Context, userID, endpoint string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if endpoint == "" {
+		delete(m.pushSubs, userID)
+		return nil
+	}
+	subs := m.pushSubs[userID]
+	for i, s := range subs {
+		if s.Endpoint == endpoint {
+			m.pushSubs[userID] = append(subs[:i], subs[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (m *memNotifRepo) ListUserPushSubscriptions(_ context.Context, userID string) ([]webpush.Subscription, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]webpush.Subscription(nil), m.pushSubs[userID]...), nil
+}
+
+func (m *memNotifRepo) ListWorkspaceOtherMemberIDs(_ context.Context, _, _ string) ([]string, error) {
+	return nil, nil
+}
+
+func (m *memNotifRepo) EnsureVAPIDKeys(_ context.Context, _, _ string) (webpush.KeyPair, error) {
+	return webpush.GenerateVAPIDKeys()
+}
+
 func TestProcessDeadlinesIdempotencyAndDeadlineUpdate(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	assignee := "user-assignee"
@@ -213,6 +256,15 @@ func TestProcessDeadlinesIdempotencyAndDeadlineUpdate(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &listResp)
 	if listResp.Data.UnreadCount != 1 || len(listResp.Data.Items) != 1 {
 		t.Fatalf("unexpected unread notifications for owner: %+v", listResp.Data)
+	}
+
+	// Mark read-all with malformed JSON -> 400 validation_error
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notifications/read-all", bytes.NewBufferString(`{bad-json`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on malformed JSON read-all, got %d", w.Code)
 	}
 
 	// Mark read-all

@@ -1,7 +1,7 @@
 # Coora — Backend Go + Supabase PostgreSQL
 
 Tim 0xAlpha · STACK 2026 · Semifinal · Penanggung jawab: Art.
-Acuan produk/arsitektur: `coora-knowledge` ([PRD](../../docs/coora-knowledge/PRD.md), [TRD](../../docs/coora-knowledge/TRD.md)), pelacakan progres di [PROGRESS.md](PROGRESS.md), dan handoff API di [ENDPOINT.md](ENDPOINT.md).
+Acuan produk/arsitektur: repository `0xMinomus/coora-knowledge` (`PRD.md`, `TRD.md`), pelacakan progres di [PROGRESS.md](PROGRESS.md), dan handoff API di [ENDPOINT.md](ENDPOINT.md).
 
 Baca [AGENTS.md](AGENTS.md) sebelum pekerjaan apa pun. `AGENTS.md` tidak boleh diedit/dihapus tanpa izin eksplisit Andika.
 

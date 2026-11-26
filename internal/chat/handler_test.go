@@ -18,13 +18,17 @@ import (
 )
 
 type memChatRepo struct {
-	mu    sync.Mutex
-	msgs  []Message
-	notes map[string]VoiceNoteAudio
+	mu          sync.Mutex
+	msgs        []Message
+	notes       map[string]VoiceNoteAudio
+	attachments map[string]AttachmentData
 }
 
 func newMemChatRepo() *memChatRepo {
-	return &memChatRepo{notes: make(map[string]VoiceNoteAudio)}
+	return &memChatRepo{
+		notes:       make(map[string]VoiceNoteAudio),
+		attachments: make(map[string]AttachmentData),
+	}
 }
 
 func (m *memChatRepo) List(_ context.Context, workspaceID, channel string, limit int, _ *time.Time) ([]Message, error) {
@@ -68,15 +72,16 @@ func (m *memChatRepo) CreateMessage(_ context.Context, in CreateInput) (Message,
 		msgType = "text"
 	}
 	msg := Message{
-		ID:          uuid.NewString(),
-		WorkspaceID: in.WorkspaceID,
-		Channel:     channel,
-		SenderID:    in.SenderID,
-		MessageType: msgType,
-		Content:     in.Content,
-		VoiceNoteID: in.VoiceNoteID,
-		ReplyToID:   in.ReplyToID,
-		CreatedAt:   time.Now().UTC(),
+		ID:           uuid.NewString(),
+		WorkspaceID:  in.WorkspaceID,
+		Channel:      channel,
+		SenderID:     in.SenderID,
+		MessageType:  msgType,
+		Content:      in.Content,
+		VoiceNoteID:  in.VoiceNoteID,
+		AttachmentID: in.AttachmentID,
+		ReplyToID:    in.ReplyToID,
+		CreatedAt:    time.Now().UTC(),
 	}
 	if in.ReplyToID != nil && *in.ReplyToID != "" {
 		found := false
@@ -101,6 +106,23 @@ func (m *memChatRepo) CreateMessage(_ context.Context, in CreateInput) (Message,
 		msg.AudioMIME = note.MimeType
 		msg.AudioDurationMs = note.DurationMs
 		msg.AudioURL = VoiceNoteDownloadURL(in.WorkspaceID, note.ID)
+	} else if msgType == "image" || msgType == "document" || msgType == "audio" || (in.AttachmentID != nil && *in.AttachmentID != "") {
+		if in.AttachmentID == nil {
+			return Message{}, ErrAttachmentNotFound
+		}
+		att, ok := m.attachments[*in.AttachmentID]
+		if !ok || att.WorkspaceID != in.WorkspaceID {
+			return Message{}, ErrAttachmentNotFound
+		}
+		msg.MessageType = att.Kind
+		msg.AttachmentName = att.FileName
+		msg.AttachmentMIME = att.MimeType
+		msg.AttachmentSizeBytes = att.SizeBytes
+		msg.AttachmentURL = AttachmentDownloadURL(in.WorkspaceID, att.ID)
+		if att.Kind == "audio" {
+			msg.AudioURL = msg.AttachmentURL
+			msg.AudioMIME = att.MimeType
+		}
 	}
 	m.msgs = append(m.msgs, msg)
 	return msg, nil
@@ -134,6 +156,9 @@ func (m *memChatRepo) Delete(_ context.Context, workspaceID, messageID, senderID
 			m.msgs = append(m.msgs[:i], m.msgs[i+1:]...)
 			if msg.VoiceNoteID != nil {
 				delete(m.notes, *msg.VoiceNoteID)
+			}
+			if msg.AttachmentID != nil {
+				delete(m.attachments, *msg.AttachmentID)
 			}
 			return nil
 		}
@@ -175,6 +200,44 @@ func (m *memChatRepo) GetVoiceNote(_ context.Context, workspaceID, voiceNoteID s
 		return VoiceNoteAudio{}, ErrVoiceNoteNotFound
 	}
 	return note, nil
+}
+
+func (m *memChatRepo) CreateAttachment(_ context.Context, workspaceID, uploaderID, kind, fileName, mimeType string, data []byte) (Attachment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := uuid.NewString()
+	now := time.Now().UTC()
+	m.attachments[id] = AttachmentData{
+		ID:          id,
+		WorkspaceID: workspaceID,
+		Kind:        kind,
+		FileName:    fileName,
+		MimeType:    mimeType,
+		SizeBytes:   len(data),
+		Data:        append([]byte(nil), data...),
+		CreatedAt:   now,
+	}
+	return Attachment{
+		ID:          id,
+		WorkspaceID: workspaceID,
+		UploaderID:  uploaderID,
+		Kind:        kind,
+		FileName:    fileName,
+		FileURL:     AttachmentDownloadURL(workspaceID, id),
+		MimeType:    mimeType,
+		SizeBytes:   len(data),
+		CreatedAt:   now,
+	}, nil
+}
+
+func (m *memChatRepo) GetAttachment(_ context.Context, workspaceID, attachmentID string) (AttachmentData, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	att, ok := m.attachments[attachmentID]
+	if !ok || att.WorkspaceID != workspaceID {
+		return AttachmentData{}, ErrAttachmentNotFound
+	}
+	return att, nil
 }
 
 func newAudioMultipart(t *testing.T, fieldName, fileName, contentType string, data []byte, fields map[string]string) (*bytes.Buffer, string) {
@@ -400,5 +463,110 @@ func TestChatVoiceNotesUploadSendAndStream(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for cross-workspace reply_to_id, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestChatPhotoDocumentAndAudioAttachments(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newMemChatRepo()
+	h := NewHandler(repo, nil)
+	tm := auth.NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	wsID := uuid.NewString()
+	actorID := uuid.NewString()
+	accessTok, _, _ := tm.IssueAccessToken(auth.User{ID: actorID, Email: "attach@example.com"})
+
+	r := gin.New()
+	wsGroup := r.Group("/api/v1/workspaces/:workspaceId", auth.RequireAuth(tm))
+	h.RegisterRoutes(wsGroup)
+	audioGroup := r.Group("/api/v1/workspaces/:workspaceId", auth.RequireAuthAllowQuery(tm))
+	h.RegisterAudioRoute(audioGroup)
+
+	// 1. Photo upload + send via 1-step POST /messages multipart
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	imgBuf, imgCT := newAudioMultipart(t, "file", "whiteboard.png", "image/png", pngBytes, map[string]string{"content": "Lihat papan tulis"})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages", imgBuf)
+	req.Header.Set("Content-Type", imgCT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 image message, got %d: %s", w.Code, w.Body.String())
+	}
+	var imgResp struct {
+		Data Message `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &imgResp)
+	if imgResp.Data.MessageType != "image" || imgResp.Data.AttachmentURL == "" || imgResp.Data.AttachmentMIME != "image/png" {
+		t.Fatalf("unexpected image message: %+v", imgResp.Data)
+	}
+
+	// Fetch image via ?token= query
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, imgResp.Data.AttachmentURL+"?token="+accessTok, nil))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("expected 200 image/png download, got %d ct=%s", w.Code, w.Header().Get("Content-Type"))
+	}
+
+	// 2. Document upload (PDF) via POST /attachments -> JSON POST /messages
+	pdfBytes := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj")
+	pdfBuf, pdfCT := newAudioMultipart(t, "file", "brief.pdf", "application/pdf", pdfBytes, nil)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/attachments", pdfBuf)
+	req.Header.Set("Content-Type", pdfCT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 pdf upload, got %d: %s", w.Code, w.Body.String())
+	}
+	var attResp struct {
+		Data Attachment `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &attResp)
+	if attResp.Data.Kind != "document" || attResp.Data.MimeType != "application/pdf" {
+		t.Fatalf("unexpected pdf attachment: %+v", attResp.Data)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages", bytes.NewBufferString(`{"message_type":"document","attachment_id":"`+attResp.Data.ID+`","content":"PRD draft"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 document message, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 3. Audio file upload (MP3 ID3) via POST /messages/attachment
+	mp3Bytes := []byte("ID3\x03\x00\x00\x00\x00\x00\x00fake-mp3-frames")
+	mp3Buf, mp3CT := newAudioMultipart(t, "file", "lecture.mp3", "audio/mp3", mp3Bytes, nil)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages/attachment", mp3Buf)
+	req.Header.Set("Content-Type", mp3CT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 audio attachment message, got %d: %s", w.Code, w.Body.String())
+	}
+	var audResp struct {
+		Data Message `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &audResp)
+	if audResp.Data.MessageType != "audio" || audResp.Data.AttachmentMIME != "audio/mpeg" || audResp.Data.AudioURL == "" {
+		t.Fatalf("unexpected audio attachment message: %+v", audResp.Data)
+	}
+
+	// 4. Reject SVG/HTML script attachment -> 400; invalid attachment UUID -> 400
+	svgBuf, svgCT := newAudioMultipart(t, "file", "xss.svg", "image/svg+xml", []byte(`<svg onload="alert(1)"/>`), nil)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/attachments", svgBuf)
+	req.Header.Set("Content-Type", svgCT)
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting SVG attachment, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID+"/attachments/not-a-uuid?token="+accessTok, nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid attachment UUID, got %d", w.Code)
 	}
 }

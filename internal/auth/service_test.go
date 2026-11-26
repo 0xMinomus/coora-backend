@@ -3,12 +3,16 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,24 +22,35 @@ import (
 )
 
 type memAuthRepo struct {
-	mu             sync.Mutex
-	users          map[string]User
-	byEmail        map[string]string
-	bySub          map[string]string
-	tokens         map[string]RefreshTokenRecord
-	codes          map[string]GoogleLoginCodeRecord
-	usedNonces     map[string]bool
+	mu         sync.Mutex
+	users      map[string]User
+	byEmail    map[string]string
+	bySub      map[string]string
+	tokens     map[string]RefreshTokenRecord
+	codes      map[string]GoogleLoginCodeRecord
+	usedNonces map[string]bool
+	tickets    map[string]struct {
+		purpose string
+		userID  string
+		exp     time.Time
+		used    bool
+	}
 	soleOwnerUsers map[string]bool
 }
 
 func newMemAuthRepo() *memAuthRepo {
 	return &memAuthRepo{
-		users:          make(map[string]User),
-		byEmail:        make(map[string]string),
-		bySub:          make(map[string]string),
-		tokens:         make(map[string]RefreshTokenRecord),
-		codes:          make(map[string]GoogleLoginCodeRecord),
-		usedNonces:     make(map[string]bool),
+		users:      make(map[string]User),
+		byEmail:    make(map[string]string),
+		bySub:      make(map[string]string),
+		tokens:     make(map[string]RefreshTokenRecord),
+		codes:      make(map[string]GoogleLoginCodeRecord),
+		usedNonces: make(map[string]bool),
+		tickets: make(map[string]struct {
+			purpose, userID string
+			exp             time.Time
+			used            bool
+		}),
 		soleOwnerUsers: make(map[string]bool),
 	}
 }
@@ -130,17 +145,19 @@ func (m *memAuthRepo) GetUserByID(_ context.Context, id string) (User, error) {
 	return u, nil
 }
 
-func (m *memAuthRepo) UpdateProfile(_ context.Context, id, displayName, avatarURL string) (User, error) {
+func (m *memAuthRepo) UpdateProfile(_ context.Context, id string, displayName, avatarURL *string) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.users[id]
 	if !ok || u.DeletedAt != nil {
 		return User{}, ErrUserNotFound
 	}
-	if displayName != "" {
-		u.DisplayName = displayName
+	if displayName != nil && strings.TrimSpace(*displayName) != "" {
+		u.DisplayName = strings.TrimSpace(*displayName)
 	}
-	u.AvatarURL = avatarURL
+	if avatarURL != nil {
+		u.AvatarURL = strings.TrimSpace(*avatarURL)
+	}
 	u.UpdatedAt = time.Now().UTC()
 	m.users[id] = u
 	return u, nil
@@ -178,26 +195,44 @@ func (m *memAuthRepo) DeleteAccount(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *memAuthRepo) SaveRefreshToken(_ context.Context, userID, tokenHash string, expiresAt time.Time) error {
+func (m *memAuthRepo) SaveRefreshToken(_ context.Context, userID, tokenHash, familyID string, expiresAt, familyExpiresAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	fExp := familyExpiresAt
 	m.tokens[tokenHash] = RefreshTokenRecord{
-		ID:        uuid.NewString(),
-		UserID:    userID,
-		TokenHash: tokenHash,
-		ExpiresAt: expiresAt,
-		CreatedAt: time.Now().UTC(),
+		ID:              uuid.NewString(),
+		UserID:          userID,
+		TokenHash:       tokenHash,
+		FamilyID:        familyID,
+		ExpiresAt:       expiresAt,
+		FamilyExpiresAt: &fExp,
+		CreatedAt:       time.Now().UTC(),
 	}
 	return nil
 }
 
-func (m *memAuthRepo) GetRefreshToken(_ context.Context, tokenHash string) (RefreshTokenRecord, error) {
+func (m *memAuthRepo) ConsumeRefreshToken(_ context.Context, tokenHash string) (RefreshTokenRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.tokens[tokenHash]
 	if !ok {
 		return RefreshTokenRecord{}, ErrInvalidToken
 	}
+	now := time.Now().UTC()
+	if rec.RevokedAt != nil {
+		for k, other := range m.tokens {
+			if other.FamilyID == rec.FamilyID && other.RevokedAt == nil {
+				other.RevokedAt = &now
+				m.tokens[k] = other
+			}
+		}
+		return RefreshTokenRecord{}, ErrInvalidToken
+	}
+	if now.After(rec.ExpiresAt) || (rec.FamilyExpiresAt != nil && now.After(*rec.FamilyExpiresAt)) {
+		return RefreshTokenRecord{}, ErrInvalidToken
+	}
+	rec.RevokedAt = &now
+	m.tokens[tokenHash] = rec
 	return rec, nil
 }
 
@@ -212,30 +247,59 @@ func (m *memAuthRepo) RevokeRefreshToken(_ context.Context, tokenHash string) er
 	return nil
 }
 
-func (m *memAuthRepo) SaveGoogleLoginCode(_ context.Context, userID, codeHash string, expiresAt time.Time) error {
+func (m *memAuthRepo) SaveGoogleLoginCode(_ context.Context, userID, codeHash, codeChallenge string, expiresAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.codes[codeHash] = GoogleLoginCodeRecord{
-		ID:        uuid.NewString(),
-		CodeHash:  codeHash,
-		UserID:    userID,
-		ExpiresAt: expiresAt,
-		CreatedAt: time.Now().UTC(),
+		ID:            uuid.NewString(),
+		CodeHash:      codeHash,
+		UserID:        userID,
+		CodeChallenge: codeChallenge,
+		ExpiresAt:     expiresAt,
+		CreatedAt:     time.Now().UTC(),
 	}
 	return nil
 }
 
-func (m *memAuthRepo) ConsumeGoogleLoginCode(_ context.Context, codeHash string) (User, error) {
+func (m *memAuthRepo) ConsumeGoogleLoginCode(_ context.Context, codeHash string) (User, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.codes[codeHash]
 	if !ok || rec.UsedAt != nil || time.Now().UTC().After(rec.ExpiresAt) {
-		return User{}, ErrInvalidToken
+		return User{}, "", ErrInvalidToken
 	}
 	now := time.Now().UTC()
 	rec.UsedAt = &now
 	m.codes[codeHash] = rec
-	return m.users[rec.UserID], nil
+	return m.users[rec.UserID], rec.CodeChallenge, nil
+}
+
+func (m *memAuthRepo) CreateEphemeralTicket(_ context.Context, purpose, userID string, ttl time.Duration) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	plain := base64.RawURLEncoding.EncodeToString(buf)
+	m.tickets[HashToken(plain)] = struct {
+		purpose string
+		userID  string
+		exp     time.Time
+		used    bool
+	}{purpose: purpose, userID: userID, exp: time.Now().UTC().Add(ttl)}
+	return plain, nil
+}
+
+func (m *memAuthRepo) ConsumeEphemeralTicket(_ context.Context, purpose, plainTicket string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := HashToken(strings.TrimSpace(plainTicket))
+	t, ok := m.tickets[h]
+	if !ok || t.purpose != purpose || t.used || time.Now().UTC().After(t.exp) {
+		return "", ErrInvalidToken
+	}
+	t.used = true
+	m.tickets[h] = t
+	return t.userID, nil
 }
 
 func (m *memAuthRepo) ConsumeOAuthStateNonce(_ context.Context, nonceHash string, _ time.Time) (bool, error) {
@@ -441,20 +505,34 @@ func TestGoogleLoginFlowsAndPasswordDisabled(t *testing.T) {
 		t.Fatalf("expected 401 for bad google token, got %d", w.Code)
 	}
 
-	// 3. OAuth redirect + one-time code exchange flow
+	// 3. Deprecated /auth/google/url disabled (410); /auth/google/start sets cookie + PKCE S256 + code exchange
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/url?redirect_to=https://evil.example.com", nil)
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 /auth/google/url, got %d", w.Code)
+	if w.Code != http.StatusGone {
+		t.Fatalf("expected 410 for deprecated /auth/google/url, got %d", w.Code)
 	}
-	var urlResp struct {
-		Data struct {
-			AuthURL string `json:"auth_url"`
-		} `json:"data"`
+
+	verifier := "pkce-verifier-string-minimum-43-characters-long-12345"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/start?redirect_to=https://evil.example.com&code_challenge_method=S256&code_challenge="+challenge, nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusFound {
+		t.Fatalf("expected 302 /auth/google/start, got %d: %s", w.Code, w.Body.String())
 	}
-	_ = json.Unmarshal(w.Body.Bytes(), &urlResp)
-	parsedAuth, _ := url.Parse(urlResp.Data.AuthURL)
+	var startCookie *http.Cookie
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == oauthLoginCookieName {
+			startCookie = ck
+		}
+	}
+	if startCookie == nil {
+		t.Fatal("expected login binding cookie from /auth/google/start")
+	}
+	parsedAuth, _ := url.Parse(w.Header().Get("Location"))
 	state := parsedAuth.Query().Get("state")
 
 	if !IsGoogleLoginState([]byte("state-secret-key"), state) {
@@ -463,6 +541,7 @@ func TestGoogleLoginFlowsAndPasswordDisabled(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/callback?code=oauth-code-1&state="+url.QueryEscape(state), nil)
+	req.AddCookie(startCookie)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusFound {
 		t.Fatalf("expected 302 redirect from callback, got %d: %s", w.Code, w.Body.String())
@@ -475,7 +554,7 @@ func TestGoogleLoginFlowsAndPasswordDisabled(t *testing.T) {
 	locURL, _ := url.Parse(loc)
 	oneTimeCode := locURL.Query().Get("code")
 
-	exBody, _ := json.Marshal(map[string]string{"code": oneTimeCode})
+	exBody, _ := json.Marshal(map[string]string{"code": oneTimeCode, "code_verifier": verifier})
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/google/exchange", bytes.NewReader(exBody))
 	req.Header.Set("Content-Type", "application/json")
@@ -516,9 +595,19 @@ func TestDeleteAccountAndSoleOwnerGuard(t *testing.T) {
 	}
 	repo.soleOwnerUsers[resB.User.ID] = true
 
-	// Sole owner blocked -> 409 Conflict
+	// Empty body DELETE /api/v1/auth/me blocked -> 400 (confirm_email required)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+resA.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty-body delete account, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Sole owner blocked -> 409 Conflict
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", bytes.NewBufferString(`{"confirm_email":"owner@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+resB.AccessToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict {
@@ -535,9 +624,10 @@ func TestDeleteAccountAndSoleOwnerGuard(t *testing.T) {
 		t.Fatalf("expected 400 on mismatched confirm email, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// Valid empty-body DELETE /api/v1/auth/me -> 200 deleted:true
+	// Valid confirmed DELETE /api/v1/auth/me -> 200 deleted:true
 	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil)
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", bytes.NewBufferString(`{"confirm_email":"delete-me@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+resA.AccessToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"deleted":true`) {
@@ -678,27 +768,105 @@ func TestSecurityRegressionAuthHardening(t *testing.T) {
 		t.Fatalf("expected 400 replaying single-use OAuth state, got %d", w.Code)
 	}
 
-	// Hardening: unsafe avatar_url rejected
+	// Hardening: control-char obfuscated avatar_url rejected, and updating display_name preserves avatar_url (PP)
 	victimRes, err := svc.LoginWithGoogleIDToken(context.Background(), "valid-id-token")
 	if err != nil {
 		t.Fatalf("victim login: %v", err)
 	}
 	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString(`{"avatar_url":"javascript:alert(1)"}`))
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString("{\"avatar_url\":\"java\\tscript:alert(1)\"}"))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for javascript: avatar_url, got %d", w.Code)
+		t.Fatalf("expected 400 for obfuscated javascript: avatar_url, got %d", w.Code)
+	}
+
+	// Set PP then update only display_name -> avatar_url MUST remain intact!
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString(`{"avatar_url":"https://cdn.example.com/pp.png"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting avatar_url, got %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString(`{"display_name":"Custom Name"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating display_name, got %d: %s", w.Code, w.Body.String())
+	}
+	var profResp struct {
+		Data User `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &profResp)
+	if profResp.Data.AvatarURL != "https://cdn.example.com/pp.png" || profResp.Data.DisplayName != "Custom Name" {
+		t.Fatalf("expected PP & display_name preserved, got %+v", profResp.Data)
+	}
+
+	// Refresh token race: parallel refresh with identical token allows only 1 winner + replay revokes family
+	var wins atomic.Int32
+	var newestRefresh string
+	var rmu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, rErr := svc.Refresh(context.Background(), victimRes.RefreshToken)
+			if rErr == nil {
+				wins.Add(1)
+				rmu.Lock()
+				newestRefresh = res.RefreshToken
+				rmu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("expected exactly 1 concurrent refresh winner, got %d", wins.Load())
+	}
+	// Replay of already-consumed token revokes even newestRefresh in same family
+	if _, rErr := svc.Refresh(context.Background(), victimRes.RefreshToken); rErr == nil {
+		t.Fatal("expected replayed refresh token to fail")
+	}
+	if _, rErr := svc.Refresh(context.Background(), newestRefresh); rErr == nil {
+		t.Fatal("expected refresh family to be revoked after replay detection")
+	}
+
+	// Ephemeral WS ticket works with ActiveAuth and is single-use
+	activeAuth.SetTicketStore(repo)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/ws-ticket", nil)
+	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 /auth/ws-ticket, got %d: %s", w.Code, w.Body.String())
+	}
+	var tickResp struct {
+		Data struct {
+			Ticket string `json:"ticket"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &tickResp)
+	if uid, tErr := repo.ConsumeEphemeralTicket(context.Background(), "ws", tickResp.Data.Ticket); tErr != nil || uid != victimRes.User.ID {
+		t.Fatalf("expected valid ws ticket for %s, got uid=%s err=%v", victimRes.User.ID, uid, tErr)
+	}
+	if _, tErr := repo.ConsumeEphemeralTicket(context.Background(), "ws", tickResp.Data.Ticket); tErr == nil {
+		t.Fatal("expected ws ticket to be single-use")
 	}
 
 	// BE-03: Deleted user's existing JWT is rejected immediately by ActiveAuth middleware
 	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil)
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", bytes.NewBufferString(`{"confirm_email":"victim@gmail.com"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+victimRes.AccessToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 delete account, got %d", w.Code)
+		t.Fatalf("expected 200 delete account, got %d: %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)

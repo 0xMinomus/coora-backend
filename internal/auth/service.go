@@ -8,8 +8,10 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/0xMinomus/coora-backend/internal/httputil"
+	"github.com/google/uuid"
 )
 
 type Service struct {
@@ -33,10 +35,6 @@ func NewServiceWithOptions(repo Repository, tokens *TokenManager, allowPasswordA
 		googleCfg:         googleCfg,
 		httpClient:        &http.Client{Timeout: 20 * time.Second},
 	}
-}
-
-func (s *Service) AllowPasswordAuth() bool {
-	return s.allowPasswordAuth
 }
 
 func (s *Service) Register(ctx context.Context, email, password, displayName string) (AuthResult, error) {
@@ -92,21 +90,19 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthResult,
 		return AuthResult{}, ErrInvalidToken
 	}
 	hash := HashToken(refreshToken)
-	rec, err := s.repo.GetRefreshToken(ctx, hash)
+	rec, err := s.repo.ConsumeRefreshToken(ctx, hash)
 	if err != nil {
 		return AuthResult{}, ErrInvalidToken
-	}
-	if rec.RevokedAt != nil || time.Now().UTC().After(rec.ExpiresAt) {
-		return AuthResult{}, ErrInvalidToken
-	}
-	if err := s.repo.RevokeRefreshToken(ctx, hash); err != nil {
-		return AuthResult{}, err
 	}
 	u, err := s.repo.GetUserByID(ctx, rec.UserID)
 	if err != nil {
 		return AuthResult{}, err
 	}
-	return s.issueSession(ctx, u)
+	famExp := time.Now().UTC().Add(30 * 24 * time.Hour)
+	if rec.FamilyExpiresAt != nil {
+		famExp = *rec.FamilyExpiresAt
+	}
+	return s.issueSessionWithFamily(ctx, u, rec.FamilyID, famExp)
 }
 
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
@@ -120,28 +116,51 @@ func (s *Service) Me(ctx context.Context, userID string) (User, error) {
 	return s.repo.GetUserByID(ctx, userID)
 }
 
-func (s *Service) UpdateProfile(ctx context.Context, userID, displayName, avatarURL string) (User, error) {
-	if !httputil.IsSafeURLOrText(avatarURL, true) {
-		return User{}, fmt.Errorf("%w: avatar_url must be an http(s) URL", ErrValidation)
+func (s *Service) UpdateProfile(ctx context.Context, userID string, displayName, avatarURL *string) (User, error) {
+	var cleanName *string
+	if displayName != nil {
+		trimmed := strings.TrimSpace(*displayName)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > 120 {
+			return User{}, fmt.Errorf("%w: display_name must be 1..120 characters", ErrValidation)
+		}
+		cleanName = &trimmed
 	}
-	return s.repo.UpdateProfile(ctx, userID, strings.TrimSpace(displayName), strings.TrimSpace(avatarURL))
+	var cleanAvatar *string
+	if avatarURL != nil {
+		trimmed := strings.TrimSpace(*avatarURL)
+		if !httputil.IsSafeURLOrText(trimmed, true) {
+			return User{}, fmt.Errorf("%w: avatar_url must be an http(s) URL", ErrValidation)
+		}
+		cleanAvatar = &trimmed
+	}
+	return s.repo.UpdateProfile(ctx, userID, cleanName, cleanAvatar)
 }
 
-// DeleteAccount verifies optional confirmation email if supplied and soft-deletes + anonymizes the user account.
+// DeleteAccount verifies explicit confirmation email matching the user's account and soft-deletes + anonymizes it.
 func (s *Service) DeleteAccount(ctx context.Context, userID, confirmEmail string) error {
-	if trimmed := strings.TrimSpace(confirmEmail); trimmed != "" {
-		u, err := s.repo.GetUserByID(ctx, userID)
-		if err != nil {
-			return err
-		}
-		if !strings.EqualFold(u.Email, trimmed) {
-			return fmt.Errorf("%w: confirmation email does not match your account", ErrValidation)
-		}
+	trimmed := strings.TrimSpace(confirmEmail)
+	if trimmed == "" {
+		return fmt.Errorf("%w: confirm_email is required", ErrValidation)
+	}
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(u.Email, trimmed) {
+		return fmt.Errorf("%w: confirmation email does not match your account", ErrValidation)
 	}
 	return s.repo.DeleteAccount(ctx, userID)
 }
 
+func (s *Service) IssueWSTicket(ctx context.Context, userID string) (string, error) {
+	return s.repo.CreateEphemeralTicket(ctx, "ws", userID, 30*time.Second)
+}
+
 func (s *Service) issueSession(ctx context.Context, u User) (AuthResult, error) {
+	return s.issueSessionWithFamily(ctx, u, uuid.NewString(), time.Now().UTC().Add(30*24*time.Hour))
+}
+
+func (s *Service) issueSessionWithFamily(ctx context.Context, u User, familyID string, familyExpiresAt time.Time) (AuthResult, error) {
 	access, exp, err := s.tokens.IssueAccessToken(u)
 	if err != nil {
 		return AuthResult{}, err
@@ -150,7 +169,7 @@ func (s *Service) issueSession(ctx context.Context, u User) (AuthResult, error) 
 	if err != nil {
 		return AuthResult{}, err
 	}
-	if err := s.repo.SaveRefreshToken(ctx, u.ID, refreshHash, refreshExp); err != nil {
+	if err := s.repo.SaveRefreshToken(ctx, u.ID, refreshHash, familyID, refreshExp, familyExpiresAt); err != nil {
 		return AuthResult{}, err
 	}
 	return AuthResult{

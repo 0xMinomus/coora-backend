@@ -179,21 +179,24 @@ paths:
   /api/v1/auth/google/url:
     get:
       tags: [Auth]
-      summary: Build Google OAuth login URL
-      parameters:
-        - in: query
-          name: redirect_to
-          schema: { type: string }
+      deprecated: true
+      summary: Deprecated (returns 410 Gone); use /api/v1/auth/google/start
       responses:
-        '200': { description: Auth URL returned }
+        '410': { description: Endpoint deprecated }
   /api/v1/auth/google/start:
     get:
       tags: [Auth]
-      summary: Redirect browser to Google OAuth consent screen
+      summary: Redirect browser to Google OAuth consent screen with cookie binding & optional PKCE S256
       parameters:
         - in: query
           name: redirect_to
           schema: { type: string }
+        - in: query
+          name: code_challenge
+          schema: { type: string }
+        - in: query
+          name: code_challenge_method
+          schema: { type: string, enum: [S256] }
       responses:
         '302': { description: Redirect to Google }
   /auth/google/callback:
@@ -224,9 +227,17 @@ paths:
               required: [code]
               properties:
                 code: { type: string }
+                code_verifier: { type: string }
       responses:
         '200': { description: Authenticated }
         '401': { description: Invalid, expired, or already used code }
+  /api/v1/auth/ws-ticket:
+    post:
+      tags: [Auth]
+      security: [{ BearerAuth: [] }]
+      summary: Issue 30-second single-use ticket for WebSocket and media streaming URLs
+      responses:
+        '200': { description: Single-use ticket issued }
   /api/v1/auth/refresh:
     post:
       tags: [Auth]
@@ -255,10 +266,10 @@ paths:
     delete:
       tags: [Auth]
       security: [{ BearerAuth: [] }]
-      summary: Soft-delete and anonymize current user account (optional email confirmation body)
+      summary: Soft-delete and anonymize current user account (requires confirm_email matching account)
       responses:
         '200': { description: Account deleted }
-        '400': { description: Confirmation email mismatch }
+        '400': { description: Missing or mismatched confirm_email }
         '409': { description: Sole owner of multi-member workspace must transfer ownership or delete workspace first }
   /api/v1/home:
     get:
@@ -442,14 +453,41 @@ paths:
       security: [{ BearerAuth: [] }]
       parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
       responses:
-        '200': { description: Messages list (text and voice_note) }
+        '200': { description: Messages list (text, voice_note, image, document, audio) }
     post:
       tags: [Chat]
       security: [{ BearerAuth: [] }]
-      summary: Create text or voice_note chat message (JSON or multipart)
+      summary: Create text, voice_note, image, document, or audio chat message (JSON or multipart)
       parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
       responses:
         '201': { description: Message created }
+  /api/v1/workspaces/{workspaceId}/attachments:
+    post:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      summary: Upload photo, document, or audio attachment (max 10 MiB)
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Attachment stored }
+  /api/v1/workspaces/{workspaceId}/messages/attachment:
+    post:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      summary: Upload photo, document, or audio attachment (multipart) and broadcast chat.message_created
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Attachment message created }
+  /api/v1/workspaces/{workspaceId}/attachments/{attachmentId}:
+    get:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      summary: Stream or download attachment (Bearer, ?ticket=, or ?token=, supports byte ranges)
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: attachmentId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Attachment content }
+        '206': { description: Partial content }
   /api/v1/workspaces/{workspaceId}/messages/voice-note:
     post:
       tags: [Chat]
@@ -502,6 +540,33 @@ paths:
       security: [{ BearerAuth: [] }]
       responses:
         '200': { description: All notifications marked read }
+  /api/v1/notifications/push/vapid-public-key:
+    get:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      summary: Get VAPID P-256 public key for Web Push subscription
+      responses:
+        '200': { description: Public key returned }
+  /api/v1/notifications/push/subscribe:
+    post:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      summary: Register browser PushSubscription for OS/taskbar notifications
+      responses:
+        '201': { description: Subscribed }
+    delete:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      summary: Unregister browser PushSubscription
+      responses:
+        '200': { description: Unsubscribed }
+  /api/v1/notifications/push/test:
+    post:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      summary: Send a test Web Push notification to the current user's registered devices
+      responses:
+        '200': { description: Test push dispatched }
   /api/v1/workspaces/{workspaceId}/notifications/sync-deadlines:
     post:
       tags: [Notifications]
@@ -516,12 +581,28 @@ paths:
       summary: Global cron trigger for automated deadline notifications
       responses:
         '200': { description: Processed }
+  /api/v1/google/oauth/ticket:
+    post:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      summary: Issue short-lived single-use ticket for browser-navigable /google/oauth/start
+      responses:
+        '200': { description: Single-use OAuth ticket issued }
+  /api/v1/google/oauth/start:
+    get:
+      tags: [Google]
+      summary: Validate single-use ticket, set HttpOnly session cookie, and redirect to Google OAuth
+      parameters:
+        - { in: query, name: ticket, required: true, schema: { type: string } }
+      responses:
+        '302': { description: Redirect to Google OAuth }
   /api/v1/google/oauth/url:
     get:
       tags: [Google]
+      deprecated: true
       security: [{ BearerAuth: [] }]
       responses:
-        '200': { description: Google Drive OAuth URL }
+        '410': { description: Endpoint deprecated }
   /api/v1/google/oauth/status:
     get:
       tags: [Google]
@@ -553,7 +634,7 @@ paths:
       security: [{ BearerAuth: [] }]
       parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
       responses:
-        '201': { description: Linked existing Google Doc/Sheet/Slide }
+        '201': { description: Linked existing Google Doc/Sheet/Slide/Form/Note }
   /api/v1/workspaces/{workspaceId}/voice/active:
     get:
       tags: [Realtime]

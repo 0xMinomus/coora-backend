@@ -34,12 +34,14 @@ func (m *memTaskRepo) IsWorkspaceMember(_ context.Context, workspaceID, userID s
 	return m.members[workspaceID+":"+userID], nil
 }
 
-func (m *memTaskRepo) List(_ context.Context, workspaceID, statusFilter string) ([]Task, error) {
+func (m *memTaskRepo) List(_ context.Context, workspaceID, statusFilter, assigneeFilter string) ([]Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []Task{}
 	for _, t := range m.tasks {
-		if t.WorkspaceID == workspaceID && (statusFilter == "" || t.Status == statusFilter) {
+		if t.WorkspaceID == workspaceID &&
+			(statusFilter == "" || t.Status == statusFilter) &&
+			(assigneeFilter == "" || (t.AssigneeID != nil && *t.AssigneeID == assigneeFilter)) {
 			out = append(out, t)
 		}
 	}

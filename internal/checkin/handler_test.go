@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func (m *memCheckinRepo) Create(_ context.Context, in CreateInput) (Checkin, err
 	return c, nil
 }
 
-func (m *memCheckinRepo) FollowUp(_ context.Context, workspaceID, checkinID, coordinatorID, blockerStatus, coordinatorNote string) (Checkin, error) {
+func (m *memCheckinRepo) FollowUp(_ context.Context, workspaceID, checkinID, coordinatorID, blockerStatus string, coordinatorNote *string) (Checkin, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c, ok := m.checkins[checkinID]
@@ -95,11 +96,15 @@ func (m *memCheckinRepo) FollowUp(_ context.Context, workspaceID, checkinID, coo
 			now := time.Now().UTC()
 			c.ResolvedBy = &coordinatorID
 			c.ResolvedAt = &now
+		} else {
+			c.ResolvedBy = nil
+			c.ResolvedAt = nil
 		}
 	}
-	if coordinatorNote != "" {
-		c.CoordinatorNote = coordinatorNote
+	if coordinatorNote != nil {
+		c.CoordinatorNote = strings.TrimSpace(*coordinatorNote)
 	}
+	c.UpdatedAt = time.Now().UTC()
 	m.checkins[checkinID] = c
 	return c, nil
 }

@@ -31,12 +31,13 @@ func NewHandler(svc *Service, broadcaster realtime.Broadcaster, successTarget st
 }
 
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
-	// Callback comes directly from Google browser redirect (no Bearer header).
+	// Browser navigation endpoints (no Bearer header required; /start uses a single-use ticket).
 	rg.GET("/google/oauth/callback", h.oauthCallback)
+	rg.GET("/google/oauth/start", h.oauthStart)
 
 	g := rg.Group("/google", authMW)
+	g.POST("/oauth/ticket", h.oauthTicket)
 	g.GET("/oauth/url", h.oauthURL)
-	g.GET("/oauth/start", h.oauthStart)
 	g.GET("/oauth/status", h.oauthStatus)
 	g.DELETE("/oauth", h.disconnect)
 }
@@ -69,27 +70,51 @@ func (h *Handler) RegisterWorkspaceRoutes(wsGroup *gin.RouterGroup) {
 	wsGroup.DELETE("/google/files/:linkId", h.deleteFileLink)
 }
 
-func (h *Handler) oauthURL(c *gin.Context) {
-	urlStr, err := h.svc.BuildAuthURLWithBinding(c.Request.Context(), auth.UserID(c), "")
+func (h *Handler) oauthTicket(c *gin.Context) {
+	ticket, err := h.svc.CreateOAuthTicket(c.Request.Context(), auth.UserID(c))
 	if err != nil {
 		if errors.Is(err, ErrNotConfigured) {
 			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
 			return
 		}
-		httputil.InternalError(c, "failed to generate Google OAuth URL")
+		httputil.InternalError(c, "failed to issue Google OAuth ticket")
 		return
 	}
-	httputil.JSON(c, http.StatusOK, gin.H{"auth_url": urlStr})
+	httputil.JSON(c, http.StatusOK, gin.H{
+		"ticket":     ticket,
+		"start_url":  "/api/v1/google/oauth/start?ticket=" + ticket,
+		"expires_in": 120,
+	})
+}
+
+func (h *Handler) oauthURL(c *gin.Context) {
+	httputil.Error(c, http.StatusGone, "endpoint_deprecated", "use POST /api/v1/google/oauth/ticket and open GET /api/v1/google/oauth/start?ticket=...", nil)
 }
 
 func (h *Handler) oauthStart(c *gin.Context) {
+	ticket := strings.TrimSpace(c.Query("ticket"))
+	userID := ""
+	if ticket != "" {
+		uid, err := h.svc.ConsumeOAuthTicket(c.Request.Context(), ticket)
+		if err != nil {
+			httputil.Unauthorized(c, "invalid_ticket", "invalid or expired Google OAuth ticket")
+			return
+		}
+		userID = uid
+	} else if auth.UserID(c) != "" {
+		userID = auth.UserID(c)
+	} else {
+		httputil.Unauthorized(c, "unauthenticated", "ticket query parameter is required")
+		return
+	}
+
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
 		httputil.InternalError(c, "failed to start Google OAuth")
 		return
 	}
 	cookieSecret := base64.RawURLEncoding.EncodeToString(buf)
-	urlStr, err := h.svc.BuildAuthURLWithBinding(c.Request.Context(), auth.UserID(c), hashOpaque(cookieSecret))
+	urlStr, err := h.svc.BuildAuthURLWithBinding(c.Request.Context(), userID, hashOpaque(cookieSecret))
 	if err != nil {
 		if errors.Is(err, ErrNotConfigured) {
 			httputil.Error(c, http.StatusServiceUnavailable, "google_unconfigured", err.Error(), nil)
@@ -159,7 +184,7 @@ func (h *Handler) listFiles(c *gin.Context) {
 func (h *Handler) createFile(c *gin.Context) {
 	var req struct {
 		Title string `json:"title"`
-		Type  string `json:"type"` // doc | sheet | slide
+		Type  string `json:"type"` // doc | sheet | slide | form | note
 		Role  string `json:"role"` // writer | reader
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Title) == "" {
@@ -222,6 +247,9 @@ func (h *Handler) linkFile(c *gin.Context) {
 func (h *Handler) deleteFileLink(c *gin.Context) {
 	wsID := c.Param("workspaceId")
 	linkID := c.Param("linkId")
+	if !httputil.RequireUUID(c, linkID, "linkId") {
+		return
+	}
 	role, _ := c.Get("workspace_role")
 	roleStr, _ := role.(string)
 	if err := h.svc.DeleteFileLink(c.Request.Context(), wsID, linkID, auth.UserID(c), roleStr); err != nil {

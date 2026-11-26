@@ -16,7 +16,16 @@ const (
 	KindBlockerReported  = "blocker_reported"
 	KindBlockerResolved  = "blocker_resolved"
 	KindReminder         = "reminder"
+	KindChatMessage      = "chat_message"
 )
+
+type PushSubscriptionInput struct {
+	Endpoint string `json:"endpoint"`
+	Keys     struct {
+		P256DH string `json:"p256dh"`
+		Auth   string `json:"auth"`
+	} `json:"keys"`
+}
 
 type Notification struct {
 	ID          string     `json:"id"`

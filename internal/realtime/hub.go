@@ -30,6 +30,29 @@ type client struct {
 	userID      string
 	conn        *websocket.Conn
 	send        chan []byte
+	sendMu      sync.Mutex
+	closed      bool
+}
+
+func (c *client) trySend(data []byte) {
+	c.sendMu.Lock()
+	if !c.closed {
+		select {
+		case c.send <- data:
+		default:
+			// Drop slow client message rather than blocking workspace broadcast.
+		}
+	}
+	c.sendMu.Unlock()
+}
+
+func (c *client) closeSend() {
+	c.sendMu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.send)
+	}
+	c.sendMu.Unlock()
 }
 
 // Hub manages workspace-scoped WebSocket connections.
@@ -70,10 +93,7 @@ func (h *Hub) Register(workspaceID, userID string, conn *websocket.Conn) *client
 			Timestamp:   time.Now().UTC(),
 		})
 		if err == nil {
-			select {
-			case c.send <- welcome:
-			default:
-			}
+			c.trySend(welcome)
 		}
 	}
 
@@ -93,7 +113,6 @@ func (h *Hub) Unregister(c *client) {
 	if peers, ok := h.workspaces[c.workspaceID]; ok {
 		if _, exists := peers[c]; exists {
 			delete(peers, c)
-			close(c.send)
 			removed = true
 			if len(peers) == 0 {
 				delete(h.workspaces, c.workspaceID)
@@ -105,10 +124,13 @@ func (h *Hub) Unregister(c *client) {
 	}
 	h.mu.Unlock()
 
-	if removed && !stillOnline && len(online) > 0 {
-		h.Broadcast(c.workspaceID, "presence.updated", c.userID, map[string]any{
-			"online_user_ids": online,
-		})
+	if removed {
+		c.closeSend()
+		if !stillOnline && len(online) > 0 {
+			h.Broadcast(c.workspaceID, "presence.updated", c.userID, map[string]any{
+				"online_user_ids": online,
+			})
+		}
 	}
 }
 
@@ -135,18 +157,8 @@ func (h *Hub) Broadcast(workspaceID, eventType, actorID string, payload any) {
 	h.mu.RUnlock()
 
 	for _, c := range targets {
-		select {
-		case c.send <- data:
-		default:
-			// Drop slow client message rather than blocking workspace broadcast.
-		}
+		c.trySend(data)
 	}
-}
-
-func (h *Hub) ConnectionCount(workspaceID string) int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return len(h.workspaces[workspaceID])
 }
 
 func (h *Hub) OnlineUserIDs(workspaceID string) []string {
@@ -236,6 +248,7 @@ func (h *Hub) ServeClient(c *client) {
 		defer close(done)
 		for msg := range c.send {
 			if err := websocket.Message.Send(c.conn, string(msg)); err != nil {
+				_ = c.conn.Close()
 				return
 			}
 		}
@@ -252,10 +265,7 @@ func (h *Hub) ServeClient(c *client) {
 				"type":      "pong",
 				"timestamp": time.Now().UTC(),
 			})
-			select {
-			case c.send <- pong:
-			default:
-			}
+			c.trySend(pong)
 		}
 	}
 	<-done

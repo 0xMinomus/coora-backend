@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"time"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
@@ -15,6 +16,7 @@ import (
 	"github.com/0xMinomus/coora-backend/internal/realtime"
 	"github.com/0xMinomus/coora-backend/internal/schedule"
 	"github.com/0xMinomus/coora-backend/internal/task"
+	"github.com/0xMinomus/coora-backend/internal/webpush"
 	"github.com/0xMinomus/coora-backend/internal/workspace"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -36,6 +38,7 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 	tokenMgr := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 	authRepo := auth.NewGormRepository(gdb)
 	activeAuth := auth.NewActiveAuth(tokenMgr, authRepo)
+	activeAuth.SetTicketStore(authRepo)
 	authSvc := auth.NewServiceWithOptions(authRepo, tokenMgr, cfg.AllowPasswordAuth, auth.GoogleConfig{
 		ClientID:        cfg.GoogleClientID,
 		ClientSecret:    cfg.GoogleClientSecret,
@@ -53,8 +56,17 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 	lkSigner := realtime.NewLiveKitSigner(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
 	voiceRepo := realtime.NewGormVoiceRepository(gdb)
 	rtHandler := realtime.NewHandler(hub, tokenMgr, wsRepo, lkSigner, voiceRepo)
-	rtHandler.SetSecurityOptions(cfg.CORSAllowedOrigins, authRepo)
-	wsHandler.SetEvictHooks(hub.EvictUser, hub.EvictWorkspace)
+	rtHandler.SetSecurityOptions(cfg.CORSAllowedOrigins, authRepo, authRepo)
+	wsHandler.SetEvictHooks(
+		func(wsID, userID string) {
+			hub.EvictUser(wsID, userID)
+			go lkSigner.RemoveParticipant(context.Background(), wsID, userID)
+		},
+		func(wsID string) {
+			hub.EvictWorkspace(wsID)
+			go lkSigner.DeleteRoom(context.Background(), wsID)
+		},
+	)
 	authHandler.SetPostDeleteHook(func(userID string) {
 		activeAuth.Invalidate(userID)
 		hub.EvictAllForUser(userID)
@@ -62,6 +74,15 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	notifRepo := notification.NewGormRepository(gdb)
 	notifSvc := notification.NewService(notifRepo)
+	var pushClient *webpush.Client
+	if keys, kErr := notifRepo.EnsureVAPIDKeys(ctx, cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey); kErr != nil {
+		log.Printf("webpush init skipped: %v", kErr)
+	} else if cli, cErr := webpush.NewClient(keys, cfg.VAPIDSubject); cErr != nil {
+		log.Printf("webpush client init skipped: %v", cErr)
+	} else {
+		pushClient = cli
+	}
+	notifSvc.SetRealtimeAndPush(hub, pushClient)
 	notifHandler := notification.NewHandler(notifSvc, cfg.CronSecret)
 
 	taskRepo := task.NewGormRepository(gdb)
@@ -72,6 +93,31 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	chatRepo := chat.NewGormRepository(gdb)
 	chatHandler := chat.NewHandler(chatRepo, hub)
+	chatHandler.SetMessageHook(func(mCtx context.Context, msg chat.Message) {
+		preview := msg.Content
+		switch msg.MessageType {
+		case "voice_note":
+			if preview == "" {
+				preview = "Sent a voice note"
+			}
+		case "image":
+			if preview == "" {
+				preview = "Sent a photo"
+			}
+		case "document":
+			if preview == "" {
+				preview = "Sent a document: " + msg.AttachmentName
+			}
+		case "audio":
+			if preview == "" {
+				preview = "Sent an audio file"
+			}
+		}
+		if len(preview) > 140 {
+			preview = preview[:137] + "..."
+		}
+		notifSvc.NotifyWorkspaceChat(mCtx, msg.WorkspaceID, msg.SenderID, msg.SenderName, msg.Channel, preview)
+	})
 
 	schedRepo := schedule.NewGormRepository(gdb)
 	schedHandler := schedule.NewHandler(schedRepo, hub)

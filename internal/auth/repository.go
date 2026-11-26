@@ -2,10 +2,13 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,16 +19,18 @@ type Repository interface {
 	UpsertGoogleUser(ctx context.Context, googleSub, email, displayName, avatarURL string) (User, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id string) (User, error)
-	UpdateProfile(ctx context.Context, id, displayName, avatarURL string) (User, error)
+	UpdateProfile(ctx context.Context, id string, displayName, avatarURL *string) (User, error)
 	DeleteAccount(ctx context.Context, id string) error
 
-	SaveRefreshToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
-	GetRefreshToken(ctx context.Context, tokenHash string) (RefreshTokenRecord, error)
+	SaveRefreshToken(ctx context.Context, userID, tokenHash, familyID string, expiresAt, familyExpiresAt time.Time) error
+	ConsumeRefreshToken(ctx context.Context, tokenHash string) (RefreshTokenRecord, error)
 	RevokeRefreshToken(ctx context.Context, tokenHash string) error
 
-	SaveGoogleLoginCode(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
-	ConsumeGoogleLoginCode(ctx context.Context, codeHash string) (User, error)
+	SaveGoogleLoginCode(ctx context.Context, userID, codeHash, codeChallenge string, expiresAt time.Time) error
+	ConsumeGoogleLoginCode(ctx context.Context, codeHash string) (User, string, error)
 	ConsumeOAuthStateNonce(ctx context.Context, nonceHash string, expiresAt time.Time) (bool, error)
+	CreateEphemeralTicket(ctx context.Context, purpose, userID string, ttl time.Duration) (string, error)
+	ConsumeEphemeralTicket(ctx context.Context, purpose, plainTicket string) (string, error)
 	IsUserActive(ctx context.Context, id string) (bool, error)
 }
 
@@ -64,26 +69,40 @@ func (r userRow) toDomain() User {
 }
 
 type refreshTokenRow struct {
-	ID        string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
-	UserID    string     `gorm:"column:user_id"`
-	TokenHash string     `gorm:"column:token_hash"`
-	ExpiresAt time.Time  `gorm:"column:expires_at"`
-	RevokedAt *time.Time `gorm:"column:revoked_at"`
-	CreatedAt time.Time  `gorm:"column:created_at"`
+	ID              string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	UserID          string     `gorm:"column:user_id"`
+	TokenHash       string     `gorm:"column:token_hash"`
+	FamilyID        *string    `gorm:"column:family_id"`
+	ExpiresAt       time.Time  `gorm:"column:expires_at"`
+	FamilyExpiresAt *time.Time `gorm:"column:family_expires_at"`
+	RevokedAt       *time.Time `gorm:"column:revoked_at"`
+	CreatedAt       time.Time  `gorm:"column:created_at"`
 }
 
 func (refreshTokenRow) TableName() string { return "refresh_tokens" }
 
 type googleLoginCodeRow struct {
-	ID        string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
-	CodeHash  string     `gorm:"column:code_hash"`
-	UserID    string     `gorm:"column:user_id"`
-	ExpiresAt time.Time  `gorm:"column:expires_at"`
-	UsedAt    *time.Time `gorm:"column:used_at"`
-	CreatedAt time.Time  `gorm:"column:created_at"`
+	ID            string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	CodeHash      string     `gorm:"column:code_hash"`
+	UserID        string     `gorm:"column:user_id"`
+	CodeChallenge string     `gorm:"column:code_challenge"`
+	ExpiresAt     time.Time  `gorm:"column:expires_at"`
+	UsedAt        *time.Time `gorm:"column:used_at"`
+	CreatedAt     time.Time  `gorm:"column:created_at"`
 }
 
 func (googleLoginCodeRow) TableName() string { return "google_login_codes" }
+
+type ephemeralTicketRow struct {
+	TicketHash string     `gorm:"column:ticket_hash;primaryKey"`
+	Purpose    string     `gorm:"column:purpose"`
+	UserID     string     `gorm:"column:user_id"`
+	ExpiresAt  time.Time  `gorm:"column:expires_at"`
+	UsedAt     *time.Time `gorm:"column:used_at"`
+	CreatedAt  time.Time  `gorm:"column:created_at"`
+}
+
+func (ephemeralTicketRow) TableName() string { return "auth_ephemeral_tickets" }
 
 type GormRepository struct {
 	db *gorm.DB
@@ -139,6 +158,16 @@ func (r *GormRepository) UpsertGoogleUser(ctx context.Context, googleSub, email,
 				"auth_provider": "google",
 				"password_hash": "",
 				"updated_at":    gorm.Expr("NOW()"),
+			}
+			// Keep email in sync when matching by google_sub, avoiding conflicts with existing emails.
+			if normEmail != "" && !strings.EqualFold(existing.Email, normEmail) {
+				var conflictCount int64
+				if err := tx.Model(&userRow{}).Where("email = ? AND id <> ?", normEmail, existing.ID).Count(&conflictCount).Error; err != nil {
+					return err
+				}
+				if conflictCount == 0 {
+					updates["email"] = normEmail
+				}
 			}
 			if existing.DisplayName == "" && name != "" {
 				updates["display_name"] = name
@@ -204,22 +233,31 @@ func (r *GormRepository) GetUserByID(ctx context.Context, id string) (User, erro
 	return row.toDomain(), nil
 }
 
-func (r *GormRepository) UpdateProfile(ctx context.Context, id, displayName, avatarURL string) (User, error) {
+func (r *GormRepository) UpdateProfile(ctx context.Context, id string, displayName, avatarURL *string) (User, error) {
 	updates := map[string]any{
-		"avatar_url": avatarURL,
 		"updated_at": gorm.Expr("NOW()"),
 	}
-	if trimmed := strings.TrimSpace(displayName); trimmed != "" {
-		updates["display_name"] = trimmed
+	if displayName != nil {
+		if trimmed := strings.TrimSpace(*displayName); trimmed != "" {
+			updates["display_name"] = trimmed
+		}
 	}
-	res := r.db.WithContext(ctx).Model(&userRow{}).Where("id = ? AND deleted_at IS NULL", id).Updates(updates)
+	if avatarURL != nil {
+		updates["avatar_url"] = strings.TrimSpace(*avatarURL)
+	}
+	var updated userRow
+	res := r.db.WithContext(ctx).
+		Model(&updated).
+		Clauses(clause.Returning{}).
+		Where("id = ? AND deleted_at IS NULL", id).
+		Updates(updates)
 	if res.Error != nil {
 		return User{}, res.Error
 	}
 	if res.RowsAffected == 0 {
 		return User{}, ErrUserNotFound
 	}
-	return r.GetUserByID(ctx, id)
+	return updated.toDomain(), nil
 }
 
 func (r *GormRepository) DeleteAccount(ctx context.Context, id string) error {
@@ -308,32 +346,80 @@ func (r *GormRepository) DeleteAccount(ctx context.Context, id string) error {
 	})
 }
 
-func (r *GormRepository) SaveRefreshToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
+func (r *GormRepository) SaveRefreshToken(ctx context.Context, userID, tokenHash, familyID string, expiresAt, familyExpiresAt time.Time) error {
+	if familyID == "" {
+		familyID = uuid.NewString()
+	}
+	fExp := familyExpiresAt.UTC()
 	row := refreshTokenRow{
-		UserID:    userID,
-		TokenHash: tokenHash,
-		ExpiresAt: expiresAt,
+		UserID:          userID,
+		TokenHash:       tokenHash,
+		FamilyID:        &familyID,
+		ExpiresAt:       expiresAt.UTC(),
+		FamilyExpiresAt: &fExp,
 	}
 	return r.db.WithContext(ctx).Create(&row).Error
 }
 
-func (r *GormRepository) GetRefreshToken(ctx context.Context, tokenHash string) (RefreshTokenRecord, error) {
-	var row refreshTokenRow
-	err := r.db.WithContext(ctx).Where("token_hash = ?", tokenHash).First(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return RefreshTokenRecord{}, ErrInvalidToken
-	}
+func (r *GormRepository) ConsumeRefreshToken(ctx context.Context, tokenHash string) (RefreshTokenRecord, error) {
+	var out RefreshTokenRecord
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row refreshTokenRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("token_hash = ?", tokenHash).
+			First(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrInvalidToken
+		}
+		if err != nil {
+			return err
+		}
+
+		// Replay detection: a previously rotated/revoked token was reused -> revoke the whole family.
+		if row.RevokedAt != nil {
+			if row.FamilyID != nil && *row.FamilyID != "" {
+				_ = tx.Exec(`UPDATE refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL`, *row.FamilyID).Error
+			} else {
+				_ = tx.Exec(`UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`, row.UserID).Error
+			}
+			return ErrInvalidToken
+		}
+
+		now := time.Now().UTC()
+		if now.After(row.ExpiresAt) || (row.FamilyExpiresAt != nil && now.After(*row.FamilyExpiresAt)) {
+			return ErrInvalidToken
+		}
+
+		res := tx.Model(&refreshTokenRow{}).
+			Where("id = ? AND revoked_at IS NULL", row.ID).
+			Update("revoked_at", gorm.Expr("NOW()"))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrInvalidToken
+		}
+
+		famID := ""
+		if row.FamilyID != nil {
+			famID = *row.FamilyID
+		}
+		out = RefreshTokenRecord{
+			ID:              row.ID,
+			UserID:          row.UserID,
+			TokenHash:       row.TokenHash,
+			FamilyID:        famID,
+			ExpiresAt:       row.ExpiresAt,
+			FamilyExpiresAt: row.FamilyExpiresAt,
+			RevokedAt:       row.RevokedAt,
+			CreatedAt:       row.CreatedAt,
+		}
+		return nil
+	})
 	if err != nil {
 		return RefreshTokenRecord{}, err
 	}
-	return RefreshTokenRecord{
-		ID:        row.ID,
-		UserID:    row.UserID,
-		TokenHash: row.TokenHash,
-		ExpiresAt: row.ExpiresAt,
-		RevokedAt: row.RevokedAt,
-		CreatedAt: row.CreatedAt,
-	}, nil
+	return out, nil
 }
 
 func (r *GormRepository) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
@@ -343,17 +429,19 @@ func (r *GormRepository) RevokeRefreshToken(ctx context.Context, tokenHash strin
 		Update("revoked_at", gorm.Expr("NOW()")).Error
 }
 
-func (r *GormRepository) SaveGoogleLoginCode(ctx context.Context, userID, codeHash string, expiresAt time.Time) error {
+func (r *GormRepository) SaveGoogleLoginCode(ctx context.Context, userID, codeHash, codeChallenge string, expiresAt time.Time) error {
 	row := googleLoginCodeRow{
-		UserID:    userID,
-		CodeHash:  codeHash,
-		ExpiresAt: expiresAt,
+		UserID:        userID,
+		CodeHash:      codeHash,
+		CodeChallenge: codeChallenge,
+		ExpiresAt:     expiresAt,
 	}
 	return r.db.WithContext(ctx).Create(&row).Error
 }
 
-func (r *GormRepository) ConsumeGoogleLoginCode(ctx context.Context, codeHash string) (User, error) {
+func (r *GormRepository) ConsumeGoogleLoginCode(ctx context.Context, codeHash string) (User, string, error) {
 	var userID string
+	var challenge string
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row googleLoginCodeRow
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -374,12 +462,73 @@ func (r *GormRepository) ConsumeGoogleLoginCode(ctx context.Context, codeHash st
 			return err
 		}
 		userID = row.UserID
+		challenge = row.CodeChallenge
 		return nil
 	})
 	if err != nil {
-		return User{}, err
+		return User{}, "", err
 	}
-	return r.GetUserByID(ctx, userID)
+	u, err := r.GetUserByID(ctx, userID)
+	if err != nil {
+		return User{}, "", err
+	}
+	return u, challenge, nil
+}
+
+func (r *GormRepository) CreateEphemeralTicket(ctx context.Context, purpose, userID string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	plain := base64.RawURLEncoding.EncodeToString(buf)
+	_ = r.db.WithContext(ctx).Exec(`DELETE FROM auth_ephemeral_tickets WHERE expires_at < NOW()`).Error
+	row := ephemeralTicketRow{
+		TicketHash: HashToken(plain),
+		Purpose:    purpose,
+		UserID:     userID,
+		ExpiresAt:  time.Now().UTC().Add(ttl),
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return "", err
+	}
+	return plain, nil
+}
+
+func (r *GormRepository) ConsumeEphemeralTicket(ctx context.Context, purpose, plainTicket string) (string, error) {
+	plainTicket = strings.TrimSpace(plainTicket)
+	if plainTicket == "" {
+		return "", ErrInvalidToken
+	}
+	var userID string
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row ephemeralTicketRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("ticket_hash = ? AND purpose = ?", HashToken(plainTicket), purpose).
+			First(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrInvalidToken
+		}
+		if err != nil {
+			return err
+		}
+		if row.UsedAt != nil || time.Now().UTC().After(row.ExpiresAt) {
+			return ErrInvalidToken
+		}
+		if err := tx.Model(&ephemeralTicketRow{}).
+			Where("ticket_hash = ?", row.TicketHash).
+			Update("used_at", gorm.Expr("NOW()")).Error; err != nil {
+			return err
+		}
+		userID = row.UserID
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return userID, nil
 }
 
 func (r *GormRepository) ConsumeOAuthStateNonce(ctx context.Context, nonceHash string, expiresAt time.Time) (bool, error) {

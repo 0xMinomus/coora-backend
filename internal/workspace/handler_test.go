@@ -71,17 +71,22 @@ func (m *memWSRepo) GetForUser(_ context.Context, workspaceID, userID string) (W
 	return ws, nil
 }
 
-func (m *memWSRepo) Update(_ context.Context, workspaceID, name, description string) (Workspace, error) {
+func (m *memWSRepo) Update(_ context.Context, workspaceID, actorUserID string, name, description *string) (Workspace, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ws, ok := m.spaces[workspaceID]
 	if !ok {
 		return Workspace{}, ErrWorkspaceNotFound
 	}
-	if name != "" {
-		ws.Name = name
+	if name != nil && strings.TrimSpace(*name) != "" {
+		ws.Name = strings.TrimSpace(*name)
 	}
-	ws.Description = description
+	if description != nil {
+		ws.Description = strings.TrimSpace(*description)
+	}
+	if mem, ok := m.members[workspaceID][actorUserID]; ok {
+		ws.Role = mem.Role
+	}
 	m.spaces[workspaceID] = ws
 	return ws, nil
 }
@@ -124,6 +129,17 @@ func (m *memWSRepo) UpdateMemberRole(_ context.Context, workspaceID, targetUserI
 	mem, ok := m.members[workspaceID][targetUserID]
 	if !ok {
 		return ErrMemberNotFound
+	}
+	if mem.Role == "owner" && role != "owner" {
+		owners := 0
+		for _, v := range m.members[workspaceID] {
+			if v.Role == "owner" {
+				owners++
+			}
+		}
+		if owners <= 1 {
+			return ErrCannotRemoveOwner
+		}
 	}
 	mem.Role = role
 	m.members[workspaceID][targetUserID] = mem
@@ -444,5 +460,36 @@ func TestWorkspaceRBACAndInvitations(t *testing.T) {
 	}
 	if evictedWS != wsID || evictedUser != memberID {
 		t.Fatalf("expected eviction hook for (%s, %s), got (%s, %s)", wsID, memberID, evictedWS, evictedUser)
+	}
+
+	// PATCH workspace preserves description when omitted & returns my_role; owner cannot demote last owner (409)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/workspaces/"+wsID, bytes.NewBufferString(`{"description":"Keep me"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting description, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/workspaces/"+wsID, bytes.NewBufferString(`{"name":"Team Alpha Renamed"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 renaming workspace, got %d", w.Code)
+	}
+	var updWS struct {
+		Data Workspace `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &updWS)
+	if updWS.Data.Description != "Keep me" || updWS.Data.Role != "owner" || updWS.Data.Name != "Team Alpha Renamed" {
+		t.Fatalf("unexpected updated workspace response: %+v", updWS.Data)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/workspaces/"+wsID+"/members/"+ownerID, bytes.NewBufferString(`{"role":"member"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 demoting last owner, got %d: %s", w.Code, w.Body.String())
 	}
 }

@@ -41,6 +41,10 @@ type Config struct {
 	GoogleOAuthSuccessTarget   string
 	GoogleLoginSuccessRedirect string
 
+	VAPIDPublicKey  string
+	VAPIDPrivateKey string
+	VAPIDSubject    string
+
 	CronSecret string
 }
 
@@ -68,6 +72,9 @@ func Load() (*Config, error) {
 		GoogleRedirectURL:          envOr("GOOGLE_REDIRECT_URL", "http://localhost:8080/auth/google/callback"),
 		GoogleOAuthSuccessTarget:   envOr("GOOGLE_OAUTH_SUCCESS_REDIRECT", "http://localhost:3000/workspace"),
 		GoogleLoginSuccessRedirect: envOr("GOOGLE_LOGIN_SUCCESS_REDIRECT", "http://localhost:3000/auth/callback"),
+		VAPIDPublicKey:             strings.TrimSpace(os.Getenv("VAPID_PUBLIC_KEY")),
+		VAPIDPrivateKey:            strings.TrimSpace(os.Getenv("VAPID_PRIVATE_KEY")),
+		VAPIDSubject:               envOr("VAPID_SUBJECT", "mailto:admin@coora.tech"),
 		CronSecret:                 strings.TrimSpace(os.Getenv("CRON_SECRET")),
 	}
 

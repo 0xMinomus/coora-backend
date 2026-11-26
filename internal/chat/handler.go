@@ -2,8 +2,11 @@ package chat
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,24 +22,33 @@ import (
 type Handler struct {
 	repo        Repository
 	broadcaster realtime.Broadcaster
+	onMessage   func(ctx context.Context, msg Message)
 }
 
 func NewHandler(repo Repository, broadcaster realtime.Broadcaster) *Handler {
 	return &Handler{repo: repo, broadcaster: broadcaster}
 }
 
+// SetMessageHook registers an optional side-effect callback after a message is created (e.g., taskbar Web Push).
+func (h *Handler) SetMessageHook(fn func(ctx context.Context, msg Message)) {
+	h.onMessage = fn
+}
+
 func (h *Handler) RegisterRoutes(wsGroup *gin.RouterGroup) {
 	wsGroup.GET("/messages", h.listMessages)
 	wsGroup.POST("/messages", h.createMessage)
 	wsGroup.POST("/messages/voice-note", h.createVoiceNoteMessage)
+	wsGroup.POST("/messages/attachment", h.createAttachmentMessage)
 	wsGroup.PATCH("/messages/:messageId", h.updateMessage)
 	wsGroup.DELETE("/messages/:messageId", h.deleteMessage)
 	wsGroup.POST("/voice-notes", h.uploadVoiceNote)
+	wsGroup.POST("/attachments", h.uploadAttachment)
 }
 
-// RegisterAudioRoute mounts the authenticated audio streaming endpoint (supports Bearer header or ?token=).
+// RegisterAudioRoute mounts authenticated media streaming endpoints (supports Bearer header, ?ticket=, or ?token=).
 func (h *Handler) RegisterAudioRoute(audioWSGroup *gin.RouterGroup) {
 	audioWSGroup.GET("/voice-notes/:voiceNoteId", h.getVoiceNote)
+	audioWSGroup.GET("/attachments/:attachmentId", h.getAttachment)
 }
 
 func (h *Handler) listMessages(c *gin.Context) {
@@ -66,16 +78,30 @@ func (h *Handler) listMessages(c *gin.Context) {
 
 func (h *Handler) createMessage(c *gin.Context) {
 	if strings.HasPrefix(strings.ToLower(c.ContentType()), "multipart/form-data") {
-		h.createVoiceNoteMessage(c)
+		formType := strings.ToLower(strings.TrimSpace(c.PostForm("message_type")))
+		if formType == "voice_note" {
+			h.createVoiceNoteMessage(c)
+			return
+		}
+		if formType == "image" || formType == "document" || formType == "audio" {
+			h.createAttachmentMessage(c)
+			return
+		}
+		if _, err := c.FormFile("audio"); err == nil {
+			h.createVoiceNoteMessage(c)
+			return
+		}
+		h.createAttachmentMessage(c)
 		return
 	}
 
 	var req struct {
-		Channel     string  `json:"channel"`
-		MessageType string  `json:"message_type"`
-		Content     string  `json:"content"`
-		VoiceNoteID *string `json:"voice_note_id"`
-		ReplyToID   *string `json:"reply_to_id"`
+		Channel      string  `json:"channel"`
+		MessageType  string  `json:"message_type"`
+		Content      string  `json:"content"`
+		VoiceNoteID  *string `json:"voice_note_id"`
+		AttachmentID *string `json:"attachment_id"`
+		ReplyToID    *string `json:"reply_to_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
@@ -84,9 +110,12 @@ func (h *Handler) createMessage(c *gin.Context) {
 
 	msgType := strings.ToLower(strings.TrimSpace(req.MessageType))
 	if msgType == "" {
-		if req.VoiceNoteID != nil && strings.TrimSpace(*req.VoiceNoteID) != "" {
+		switch {
+		case req.VoiceNoteID != nil && strings.TrimSpace(*req.VoiceNoteID) != "":
 			msgType = "voice_note"
-		} else {
+		case req.AttachmentID != nil && strings.TrimSpace(*req.AttachmentID) != "":
+			msgType = "document"
+		default:
 			msgType = "text"
 		}
 	}
@@ -98,13 +127,21 @@ func (h *Handler) createMessage(c *gin.Context) {
 			return
 		}
 	case "voice_note":
-		if req.VoiceNoteID == nil || strings.TrimSpace(*req.VoiceNoteID) == "" {
-			httputil.BadRequest(c, "validation_error", "voice_note_id is required for voice_note messages")
+		if req.VoiceNoteID == nil || !httputil.RequireUUID(c, *req.VoiceNoteID, "voice_note_id") {
+			return
+		}
+	case "image", "document", "audio":
+		if req.AttachmentID == nil || !httputil.RequireUUID(c, *req.AttachmentID, "attachment_id") {
 			return
 		}
 	default:
-		httputil.BadRequest(c, "validation_error", "message_type must be text or voice_note")
+		httputil.BadRequest(c, "validation_error", "message_type must be text, voice_note, image, document, or audio")
 		return
+	}
+	if req.ReplyToID != nil && strings.TrimSpace(*req.ReplyToID) != "" {
+		if !httputil.RequireUUID(c, *req.ReplyToID, "reply_to_id") {
+			return
+		}
 	}
 
 	if utf8.RuneCountInString(strings.TrimSpace(req.Channel)) > MaxChannelRunes ||
@@ -116,17 +153,22 @@ func (h *Handler) createMessage(c *gin.Context) {
 	wsID := c.Param("workspaceId")
 	userID := auth.UserID(c)
 	msg, err := h.repo.CreateMessage(c.Request.Context(), CreateInput{
-		WorkspaceID: wsID,
-		Channel:     strings.TrimSpace(req.Channel),
-		SenderID:    userID,
-		MessageType: msgType,
-		Content:     req.Content,
-		VoiceNoteID: req.VoiceNoteID,
-		ReplyToID:   req.ReplyToID,
+		WorkspaceID:  wsID,
+		Channel:      strings.TrimSpace(req.Channel),
+		SenderID:     userID,
+		MessageType:  msgType,
+		Content:      req.Content,
+		VoiceNoteID:  req.VoiceNoteID,
+		AttachmentID: req.AttachmentID,
+		ReplyToID:    req.ReplyToID,
 	})
 	if err != nil {
 		if errors.Is(err, ErrVoiceNoteNotFound) {
 			httputil.NotFound(c, "not_found", "voice note not found in this workspace")
+			return
+		}
+		if errors.Is(err, ErrAttachmentNotFound) {
+			httputil.NotFound(c, "not_found", "attachment not found in this workspace")
 			return
 		}
 		if errors.Is(err, ErrReplyTargetNotFound) {
@@ -136,10 +178,17 @@ func (h *Handler) createMessage(c *gin.Context) {
 		httputil.InternalError(c, "failed to send message")
 		return
 	}
+	h.emitMessage(c, wsID, userID, msg)
+	httputil.JSON(c, http.StatusCreated, msg)
+}
+
+func (h *Handler) emitMessage(c *gin.Context, wsID, userID string, msg Message) {
 	if h.broadcaster != nil {
 		h.broadcaster.Broadcast(wsID, "chat.message_created", userID, msg)
 	}
-	httputil.JSON(c, http.StatusCreated, msg)
+	if h.onMessage != nil {
+		h.onMessage(c.Request.Context(), msg)
+	}
 }
 
 func (h *Handler) uploadVoiceNote(c *gin.Context) {
@@ -184,6 +233,9 @@ func (h *Handler) createVoiceNoteMessage(c *gin.Context) {
 
 	var replyTo *string
 	if raw := strings.TrimSpace(c.PostForm("reply_to_id")); raw != "" {
+		if !httputil.RequireUUID(c, raw, "reply_to_id") {
+			return
+		}
 		replyTo = &raw
 	}
 	msg, err := h.repo.CreateMessage(c.Request.Context(), CreateInput{
@@ -203,14 +255,83 @@ func (h *Handler) createVoiceNoteMessage(c *gin.Context) {
 		httputil.InternalError(c, "failed to send voice note message")
 		return
 	}
-	if h.broadcaster != nil {
-		h.broadcaster.Broadcast(wsID, "chat.message_created", userID, msg)
+	h.emitMessage(c, wsID, userID, msg)
+	httputil.JSON(c, http.StatusCreated, msg)
+}
+
+func (h *Handler) uploadAttachment(c *gin.Context) {
+	kind, mimeType, fileName, data, ok := h.readAndValidateAttachment(c)
+	if !ok {
+		return
 	}
+	att, err := h.repo.CreateAttachment(c.Request.Context(), c.Param("workspaceId"), auth.UserID(c), kind, fileName, mimeType, data)
+	if err != nil {
+		if errors.Is(err, ErrAttachmentQuotaExceeded) {
+			httputil.Error(c, http.StatusRequestEntityTooLarge, "quota_exceeded", ErrAttachmentQuotaExceeded.Error(), nil)
+			return
+		}
+		httputil.InternalError(c, "failed to store attachment")
+		return
+	}
+	httputil.JSON(c, http.StatusCreated, att)
+}
+
+func (h *Handler) createAttachmentMessage(c *gin.Context) {
+	channel := strings.TrimSpace(c.PostForm("channel"))
+	content := strings.TrimSpace(c.PostForm("content"))
+	if utf8.RuneCountInString(channel) > MaxChannelRunes || utf8.RuneCountInString(content) > MaxMessageContentRunes {
+		httputil.BadRequest(c, "validation_error", "channel or content exceeds maximum length")
+		return
+	}
+	var replyTo *string
+	if raw := strings.TrimSpace(c.PostForm("reply_to_id")); raw != "" {
+		if !httputil.RequireUUID(c, raw, "reply_to_id") {
+			return
+		}
+		replyTo = &raw
+	}
+	kind, mimeType, fileName, data, ok := h.readAndValidateAttachment(c)
+	if !ok {
+		return
+	}
+	wsID := c.Param("workspaceId")
+	userID := auth.UserID(c)
+	att, err := h.repo.CreateAttachment(c.Request.Context(), wsID, userID, kind, fileName, mimeType, data)
+	if err != nil {
+		if errors.Is(err, ErrAttachmentQuotaExceeded) {
+			httputil.Error(c, http.StatusRequestEntityTooLarge, "quota_exceeded", ErrAttachmentQuotaExceeded.Error(), nil)
+			return
+		}
+		httputil.InternalError(c, "failed to store attachment")
+		return
+	}
+	msg, err := h.repo.CreateMessage(c.Request.Context(), CreateInput{
+		WorkspaceID:  wsID,
+		Channel:      channel,
+		SenderID:     userID,
+		MessageType:  att.Kind,
+		Content:      content,
+		AttachmentID: &att.ID,
+		ReplyToID:    replyTo,
+	})
+	if err != nil {
+		if errors.Is(err, ErrReplyTargetNotFound) {
+			httputil.NotFound(c, "not_found", "reply target message not found in this workspace")
+			return
+		}
+		httputil.InternalError(c, "failed to send attachment message")
+		return
+	}
+	h.emitMessage(c, wsID, userID, msg)
 	httputil.JSON(c, http.StatusCreated, msg)
 }
 
 func (h *Handler) getVoiceNote(c *gin.Context) {
-	note, err := h.repo.GetVoiceNote(c.Request.Context(), c.Param("workspaceId"), c.Param("voiceNoteId"))
+	voiceNoteID := c.Param("voiceNoteId")
+	if !httputil.RequireUUID(c, voiceNoteID, "voiceNoteId") {
+		return
+	}
+	note, err := h.repo.GetVoiceNote(c.Request.Context(), c.Param("workspaceId"), voiceNoteID)
 	if err != nil {
 		if errors.Is(err, ErrVoiceNoteNotFound) {
 			httputil.NotFound(c, "not_found", "voice note not found")
@@ -223,6 +344,95 @@ func (h *Handler) getVoiceNote(c *gin.Context) {
 	c.Header("Content-Disposition", "inline")
 	c.Header("Cache-Control", "private, max-age=86400")
 	http.ServeContent(c.Writer, c.Request, note.ID, note.CreatedAt, bytes.NewReader(note.Data))
+}
+
+func (h *Handler) getAttachment(c *gin.Context) {
+	attID := c.Param("attachmentId")
+	if !httputil.RequireUUID(c, attID, "attachmentId") {
+		return
+	}
+	att, err := h.repo.GetAttachment(c.Request.Context(), c.Param("workspaceId"), attID)
+	if err != nil {
+		if errors.Is(err, ErrAttachmentNotFound) {
+			httputil.NotFound(c, "not_found", "attachment not found")
+			return
+		}
+		httputil.InternalError(c, "failed to load attachment")
+		return
+	}
+	c.Header("Content-Type", att.MimeType)
+	disp := "attachment"
+	if att.Kind == "image" || att.Kind == "audio" || att.MimeType == "application/pdf" {
+		disp = "inline"
+	}
+	if att.FileName != "" {
+		c.Header("Content-Disposition", fmt.Sprintf("%s; filename=%q", disp, att.FileName))
+	} else {
+		c.Header("Content-Disposition", disp)
+	}
+	c.Header("Cache-Control", "private, max-age=86400")
+	http.ServeContent(c.Writer, c.Request, att.ID, att.CreatedAt, bytes.NewReader(att.Data))
+}
+
+func (h *Handler) readAndValidateAttachment(c *gin.Context) (kind, mimeType, fileName string, data []byte, ok bool) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxAttachmentBytes+(128<<10))
+	var fh *multipart.FileHeader
+	var err error
+	for _, field := range []string{"file", "attachment", "image", "document", "audio"} {
+		fh, err = c.FormFile(field)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			httputil.Error(c, http.StatusRequestEntityTooLarge, "payload_too_large", ErrAttachmentTooLarge.Error(), nil)
+			return "", "", "", nil, false
+		}
+		httputil.BadRequest(c, "validation_error", "multipart file field ('file', 'attachment', 'image', 'document', or 'audio') is required")
+		return "", "", "", nil, false
+	}
+	if fh.Size <= 0 {
+		httputil.BadRequest(c, "validation_error", ErrInvalidAttachment.Error())
+		return "", "", "", nil, false
+	}
+	if fh.Size > MaxAttachmentBytes {
+		httputil.Error(c, http.StatusRequestEntityTooLarge, "payload_too_large", ErrAttachmentTooLarge.Error(), nil)
+		return "", "", "", nil, false
+	}
+
+	f, err := fh.Open()
+	if err != nil {
+		httputil.BadRequest(c, "validation_error", "failed to read uploaded file")
+		return "", "", "", nil, false
+	}
+	defer f.Close()
+
+	data, err = io.ReadAll(io.LimitReader(f, MaxAttachmentBytes+1))
+	if err != nil {
+		httputil.BadRequest(c, "validation_error", "failed to read uploaded file stream")
+		return "", "", "", nil, false
+	}
+	if len(data) == 0 {
+		httputil.BadRequest(c, "validation_error", ErrInvalidAttachment.Error())
+		return "", "", "", nil, false
+	}
+	if len(data) > MaxAttachmentBytes {
+		httputil.Error(c, http.StatusRequestEntityTooLarge, "payload_too_large", ErrAttachmentTooLarge.Error(), nil)
+		return "", "", "", nil, false
+	}
+
+	rawMIME := fh.Header.Get("Content-Type")
+	if formMIME := strings.TrimSpace(c.PostForm("mime_type")); formMIME != "" && rawMIME == "" {
+		rawMIME = formMIME
+	}
+	kind, mimeType, cleanName, valid := ValidateAttachment(rawMIME, fh.Filename, data)
+	if !valid {
+		httputil.BadRequest(c, "validation_error", ErrInvalidAttachment.Error())
+		return "", "", "", nil, false
+	}
+	return kind, mimeType, cleanName, data, true
 }
 
 func (h *Handler) readAndValidateAudio(c *gin.Context) (string, int, []byte, bool) {
@@ -309,8 +519,12 @@ func (h *Handler) updateMessage(c *gin.Context) {
 		return
 	}
 	wsID := c.Param("workspaceId")
+	msgID := c.Param("messageId")
+	if !httputil.RequireUUID(c, msgID, "messageId") {
+		return
+	}
 	userID := auth.UserID(c)
-	msg, err := h.repo.Update(c.Request.Context(), wsID, c.Param("messageId"), userID, req.Content)
+	msg, err := h.repo.Update(c.Request.Context(), wsID, msgID, userID, req.Content)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrMessageNotFound):
@@ -331,6 +545,9 @@ func (h *Handler) updateMessage(c *gin.Context) {
 func (h *Handler) deleteMessage(c *gin.Context) {
 	wsID := c.Param("workspaceId")
 	msgID := c.Param("messageId")
+	if !httputil.RequireUUID(c, msgID, "messageId") {
+		return
+	}
 	userID := auth.UserID(c)
 	if err := h.repo.Delete(c.Request.Context(), wsID, msgID, userID); err != nil {
 		switch {

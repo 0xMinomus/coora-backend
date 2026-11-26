@@ -65,12 +65,25 @@ func MaxBodyBytesMiddleware(limit int64) gin.HandlerFunc {
 }
 
 // IsSafeURLOrText rejects dangerous script/data URI schemes in user-supplied URLs or location strings.
+// Strips embedded ASCII control characters and whitespace so schemes like "java\tscript:" cannot bypass checks.
 func IsSafeURLOrText(raw string, requireHTTP bool) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return true
 	}
-	lower := strings.ToLower(trimmed)
+	var cleaned strings.Builder
+	cleaned.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		b := trimmed[i]
+		if b <= 0x20 || b == 0x7f {
+			continue
+		}
+		cleaned.WriteByte(b)
+	}
+	lower := strings.ToLower(cleaned.String())
+	if lower == "" {
+		return !requireHTTP
+	}
 	for _, blocked := range []string{"javascript:", "data:", "vbscript:", "file:"} {
 		if strings.HasPrefix(lower, blocked) {
 			return false
@@ -78,6 +91,21 @@ func IsSafeURLOrText(raw string, requireHTTP bool) bool {
 	}
 	if requireHTTP {
 		return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+	}
+	return true
+}
+
+// IsValidUUID returns true when s parses cleanly as a UUID.
+func IsValidUUID(s string) bool {
+	_, err := uuid.Parse(strings.TrimSpace(s))
+	return err == nil
+}
+
+// RequireUUID validates a UUID parameter/field and responds with 400 validation_error on invalid input.
+func RequireUUID(c *gin.Context, raw, field string) bool {
+	if !IsValidUUID(raw) {
+		BadRequest(c, "validation_error", field+" must be a valid UUID")
+		return false
 	}
 	return true
 }

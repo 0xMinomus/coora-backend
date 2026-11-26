@@ -20,6 +20,12 @@ type ActiveUserStore interface {
 	IsUserActive(ctx context.Context, id string) (bool, error)
 }
 
+// EphemeralTicketStore consumes single-use tickets (e.g., 30s ws/media tickets) and returns the owning userID.
+type EphemeralTicketStore interface {
+	ConsumeEphemeralTicket(ctx context.Context, purpose, plainTicket string) (string, error)
+	GetUserByID(ctx context.Context, id string) (User, error)
+}
+
 type activeCacheEntry struct {
 	active    bool
 	expiresAt time.Time
@@ -27,11 +33,12 @@ type activeCacheEntry struct {
 
 // ActiveAuth wraps JWT verification with short-lived active-account checks and immediate deletion invalidation (BE-03).
 type ActiveAuth struct {
-	tokens *TokenManager
-	store  ActiveUserStore
-	ttl    time.Duration
-	mu     sync.RWMutex
-	cache  map[string]activeCacheEntry
+	tokens  *TokenManager
+	store   ActiveUserStore
+	tickets EphemeralTicketStore
+	ttl     time.Duration
+	mu      sync.RWMutex
+	cache   map[string]activeCacheEntry
 }
 
 func NewActiveAuth(tokens *TokenManager, store ActiveUserStore) *ActiveAuth {
@@ -41,6 +48,10 @@ func NewActiveAuth(tokens *TokenManager, store ActiveUserStore) *ActiveAuth {
 		ttl:    5 * time.Second,
 		cache:  make(map[string]activeCacheEntry),
 	}
+}
+
+func (a *ActiveAuth) SetTicketStore(ts EphemeralTicketStore) {
+	a.tickets = ts
 }
 
 func (a *ActiveAuth) Invalidate(userID string) {
@@ -102,6 +113,27 @@ func requireAuth(tokens *TokenManager, allowQuery bool, active *ActiveAuth) gin.
 		if strings.HasPrefix(strings.ToLower(raw), "bearer ") {
 			tokenStr = strings.TrimSpace(raw[len("Bearer "):])
 		} else if allowQuery {
+			if active != nil && active.tickets != nil {
+				if ticket := strings.TrimSpace(c.Query("ticket")); ticket != "" {
+					uid, err := active.tickets.ConsumeEphemeralTicket(c.Request.Context(), "ws", ticket)
+					if err != nil {
+						httputil.Unauthorized(c, "unauthenticated", "invalid or expired ticket")
+						return
+					}
+					if !active.checkActive(c.Request.Context(), uid) {
+						httputil.Unauthorized(c, "unauthenticated", "user account is inactive or deleted")
+						return
+					}
+					email := ""
+					if u, uErr := active.tickets.GetUserByID(c.Request.Context(), uid); uErr == nil {
+						email = u.Email
+					}
+					c.Set(ContextUserIDKey, uid)
+					c.Set(ContextUserEmailKey, email)
+					c.Next()
+					return
+				}
+			}
 			tokenStr = strings.TrimSpace(c.Query("token"))
 		}
 		if tokenStr == "" {

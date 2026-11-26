@@ -65,14 +65,27 @@ func hashOpaque(v string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Service) BuildAuthURL(userID string) (string, error) {
-	return s.BuildAuthURLWithBinding(context.Background(), userID, "")
+func (s *Service) CreateOAuthTicket(ctx context.Context, userID string) (string, error) {
+	if !s.Configured() {
+		return "", ErrNotConfigured
+	}
+	return s.repo.CreateOAuthTicket(ctx, userID, 2*time.Minute)
 }
 
-// BuildAuthURLWithBinding builds a signed Google Drive OAuth URL optionally bound to a browser session cookie hash.
+func (s *Service) ConsumeOAuthTicket(ctx context.Context, plainTicket string) (string, error) {
+	if !s.Configured() {
+		return "", ErrNotConfigured
+	}
+	return s.repo.ConsumeOAuthTicket(ctx, plainTicket)
+}
+
+// BuildAuthURLWithBinding builds a signed Google Drive OAuth URL bound to a browser session cookie hash.
 func (s *Service) BuildAuthURLWithBinding(ctx context.Context, userID, cookieHash string) (string, error) {
 	if !s.Configured() {
 		return "", ErrNotConfigured
+	}
+	if strings.TrimSpace(cookieHash) == "" {
+		return "", errors.New("oauth browser cookie binding is required")
 	}
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {
@@ -91,17 +104,13 @@ func (s *Service) BuildAuthURLWithBinding(ctx context.Context, userID, cookieHas
 		"prompt":        {"consent"},
 		"state":         {state},
 	}
-	if email, provider, err := s.repo.GetUserLoginIdentity(ctx, userID); err == nil && provider == "google" && email != "" && !strings.HasSuffix(strings.ToLower(email), "@coora.invalid") {
+	if email, _, err := s.repo.GetUserLoginIdentity(ctx, userID); err == nil && email != "" && !strings.HasSuffix(strings.ToLower(email), "@coora.invalid") {
 		q.Set("login_hint", email)
 	}
 	return s.cfg.AuthBaseURL + "?" + q.Encode(), nil
 }
 
-func (s *Service) HandleCallback(ctx context.Context, code, state string) (string, error) {
-	return s.HandleCallbackWithBinding(ctx, code, state, "")
-}
-
-// HandleCallbackWithBinding verifies HMAC state, single-use nonce, optional session cookie binding, and Google account ownership (BE-02).
+// HandleCallbackWithBinding verifies HMAC state, mandatory session cookie binding, single-use nonce, and Google account ownership (BE-02).
 func (s *Service) HandleCallbackWithBinding(ctx context.Context, code, state, cookieSecret string) (string, error) {
 	if !s.Configured() {
 		return "", ErrNotConfigured
@@ -119,10 +128,8 @@ func (s *Service) HandleCallbackWithBinding(ctx context.Context, code, state, co
 	if err != nil || time.Now().UTC().Unix() > expUnix {
 		return "", errors.New("expired OAuth state")
 	}
-	if parts[3] != "" {
-		if cookieSecret == "" || !hmac.Equal([]byte(parts[3]), []byte(hashOpaque(cookieSecret))) {
-			return "", errors.New("OAuth browser session mismatch")
-		}
+	if parts[3] == "" || cookieSecret == "" || !hmac.Equal([]byte(parts[3]), []byte(hashOpaque(cookieSecret))) {
+		return "", errors.New("OAuth browser session mismatch")
 	}
 	fresh, err := s.repo.ConsumeOAuthStateNonce(ctx, hashOpaque("drive:"+parts[2]), time.Unix(expUnix, 0).UTC())
 	if err != nil {
@@ -149,7 +156,7 @@ func (s *Service) HandleCallbackWithBinding(ctx context.Context, code, state, co
 	}
 
 	email := s.fetchEmail(ctx, tokenResp.AccessToken)
-	if ownerEmail, provider, idErr := s.repo.GetUserLoginIdentity(ctx, userID); idErr == nil && provider == "google" && ownerEmail != "" && !strings.HasSuffix(strings.ToLower(ownerEmail), "@coora.invalid") {
+	if ownerEmail, _, idErr := s.repo.GetUserLoginIdentity(ctx, userID); idErr == nil && ownerEmail != "" && !strings.HasSuffix(strings.ToLower(ownerEmail), "@coora.invalid") {
 		if email == "" || !strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(ownerEmail)) {
 			return "", ErrGoogleEmailMismatch
 		}
@@ -243,10 +250,10 @@ func (s *Service) CreateWorkspaceFile(ctx context.Context, workspaceID, userID, 
 		map[string]any{"type": "anyone", "role": shareRole},
 	)
 
-	editURL := kind.EditBase + created.ID + "/edit"
+	defaultURL, embedURL, previewURL := BuildGoogleFileURLs(fileType, created.ID)
 	viewURL := created.WebViewLink
-	if viewURL == "" {
-		viewURL = editURL
+	if viewURL == "" || fileType == "note" || fileType == "form" {
+		viewURL = defaultURL
 	}
 	link := FileLink{
 		WorkspaceID:  workspaceID,
@@ -256,7 +263,8 @@ func (s *Service) CreateWorkspaceFile(ctx context.Context, workspaceID, userID, 
 		Title:        created.Name,
 		MimeType:     kind.Mime,
 		WebViewURL:   viewURL,
-		EmbedURL:     editURL,
+		EmbedURL:     embedURL,
+		PreviewURL:   previewURL,
 		SharedAnyone: shareErr == nil,
 	}
 	if shareErr != nil {
@@ -271,7 +279,7 @@ func (s *Service) LinkExistingFile(ctx context.Context, workspaceID, userID, url
 		return FileLink{}, err
 	}
 	kind := FileKinds[inferredType]
-	editURL := kind.EditBase + fileID + "/edit"
+	webViewURL, embedURL, previewURL := BuildGoogleFileURLs(inferredType, fileID)
 	if strings.TrimSpace(title) == "" {
 		title = "Google " + strings.ToUpper(inferredType[:1]) + inferredType[1:]
 	}
@@ -282,8 +290,9 @@ func (s *Service) LinkExistingFile(ctx context.Context, workspaceID, userID, url
 		FileType:     inferredType,
 		Title:        strings.TrimSpace(title),
 		MimeType:     kind.Mime,
-		WebViewURL:   editURL,
-		EmbedURL:     editURL,
+		WebViewURL:   webViewURL,
+		EmbedURL:     embedURL,
+		PreviewURL:   previewURL,
 		SharedAnyone: false,
 	})
 }
@@ -398,10 +407,13 @@ func (s *Service) fetchEmail(ctx context.Context, accessToken string) string {
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	resp, err := s.http.Do(req)
-	if err != nil || resp.StatusCode/100 != 2 {
+	if err != nil {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return ""
+	}
 	var out struct {
 		Email string `json:"email"`
 	}

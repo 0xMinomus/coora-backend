@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/0xMinomus/coora-backend/internal/auth"
@@ -36,7 +37,11 @@ func (h *Handler) RegisterRoutes(wsGroup *gin.RouterGroup) {
 }
 
 func (h *Handler) listByTask(c *gin.Context) {
-	list, err := h.repo.ListByTask(c.Request.Context(), c.Param("workspaceId"), c.Param("taskId"))
+	taskID := c.Param("taskId")
+	if !httputil.RequireUUID(c, taskID, "taskId") {
+		return
+	}
+	list, err := h.repo.ListByTask(c.Request.Context(), c.Param("workspaceId"), taskID)
 	if err != nil {
 		httputil.InternalError(c, "failed to list task check-ins")
 		return
@@ -46,8 +51,8 @@ func (h *Handler) listByTask(c *gin.Context) {
 
 func (h *Handler) listBlockers(c *gin.Context) {
 	status := strings.TrimSpace(c.Query("status"))
-	if status != "" && status != "all" && status != "open" && status != "acknowledged" && status != "resolved" {
-		httputil.BadRequest(c, "validation_error", "status must be all, open, acknowledged, or resolved")
+	if status != "" && status != "all" && status != "none" && status != "open" && status != "acknowledged" && status != "resolved" {
+		httputil.BadRequest(c, "validation_error", "status must be all, none, open, acknowledged, or resolved")
 		return
 	}
 	list, err := h.repo.ListBlockers(c.Request.Context(), c.Param("workspaceId"), status)
@@ -81,6 +86,9 @@ func (h *Handler) createCheckin(c *gin.Context) {
 
 	wsID := c.Param("workspaceId")
 	taskID := c.Param("taskId")
+	if !httputil.RequireUUID(c, taskID, "taskId") {
+		return
+	}
 	authorID := auth.UserID(c)
 
 	taskSummary, err := h.repo.GetTaskSummary(c.Request.Context(), wsID, taskID)
@@ -132,27 +140,31 @@ func (h *Handler) createCheckin(c *gin.Context) {
 }
 
 func (h *Handler) followUp(c *gin.Context) {
+	checkinID := c.Param("checkinId")
+	if !httputil.RequireUUID(c, checkinID, "checkinId") {
+		return
+	}
 	var req struct {
-		BlockerStatus   string `json:"blocker_status"`
-		CoordinatorNote string `json:"coordinator_note"`
+		BlockerStatus   string  `json:"blocker_status"`
+		CoordinatorNote *string `json:"coordinator_note"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
 		return
 	}
 	req.BlockerStatus = strings.TrimSpace(req.BlockerStatus)
-	if req.BlockerStatus != "" && req.BlockerStatus != "open" && req.BlockerStatus != "acknowledged" && req.BlockerStatus != "resolved" {
+	if req.BlockerStatus != "" && req.BlockerStatus != "none" && req.BlockerStatus != "open" && req.BlockerStatus != "acknowledged" && req.BlockerStatus != "resolved" {
 		httputil.BadRequest(c, "validation_error", ErrInvalidBlockerState.Error())
 		return
 	}
-	if req.BlockerStatus == "" && strings.TrimSpace(req.CoordinatorNote) == "" {
+	if req.BlockerStatus == "" && req.CoordinatorNote == nil {
 		httputil.BadRequest(c, "validation_error", "blocker_status or coordinator_note is required")
 		return
 	}
 
 	wsID := c.Param("workspaceId")
 	coordinatorID := auth.UserID(c)
-	updated, err := h.repo.FollowUp(c.Request.Context(), wsID, c.Param("checkinId"), coordinatorID, req.BlockerStatus, req.CoordinatorNote)
+	updated, err := h.repo.FollowUp(c.Request.Context(), wsID, checkinID, coordinatorID, req.BlockerStatus, req.CoordinatorNote)
 	if err != nil {
 		if errors.Is(err, ErrCheckinNotFound) {
 			httputil.NotFound(c, "not_found", err.Error())
@@ -171,7 +183,7 @@ func (h *Handler) followUp(c *gin.Context) {
 			Kind:        notification.KindBlockerResolved,
 			Title:       "Blocker resolved: " + updated.TaskTitle,
 			Body:        updated.CoordinatorNote,
-			DedupKey:    "blocker_resolved:" + updated.ID,
+			DedupKey:    "blocker_resolved:" + updated.ID + ":" + strconv.FormatInt(updated.UpdatedAt.UnixNano(), 10),
 		})
 	}
 	if h.broadcaster != nil {

@@ -23,10 +23,6 @@ func (h *Handler) RegisterRoutes(protected *gin.RouterGroup) {
 
 func (h *Handler) getSummary(c *gin.Context) {
 	userID := auth.UserID(c)
-	if userID == "" {
-		httputil.Unauthorized(c, "unauthenticated", "authentication required")
-		return
-	}
 	includeCompleted := strings.EqualFold(strings.TrimSpace(c.Query("include_completed")), "true")
 	summary, err := h.repo.GetSummary(c.Request.Context(), userID, includeCompleted)
 	if err != nil {

@@ -2,20 +2,155 @@ package notification
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/0xMinomus/coora-backend/internal/realtime"
+	"github.com/0xMinomus/coora-backend/internal/webpush"
 )
 
 type Service struct {
-	repo Repository
+	repo        Repository
+	broadcaster realtime.Broadcaster
+	push        *webpush.Client
 }
 
 func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
+// SetRealtimeAndPush wires WebSocket live notifications and RFC 8291/8292 Web Push taskbar notifications.
+func (s *Service) SetRealtimeAndPush(broadcaster realtime.Broadcaster, push *webpush.Client) {
+	s.broadcaster = broadcaster
+	s.push = push
+}
+
 func (s *Service) Notify(ctx context.Context, in CreateInput) (bool, error) {
-	return s.repo.CreateIdempotent(ctx, in)
+	created, err := s.repo.CreateIdempotent(ctx, in)
+	if err != nil || !created {
+		return created, err
+	}
+	if s.broadcaster != nil && in.WorkspaceID != "" {
+		s.broadcaster.Broadcast(in.WorkspaceID, "notification.created", in.UserID, map[string]any{
+			"target_user_id": in.UserID,
+			"workspace_id":   in.WorkspaceID,
+			"task_id":        in.TaskID,
+			"schedule_id":    in.ScheduleID,
+			"kind":           in.Kind,
+			"title":          in.Title,
+			"body":           in.Body,
+			"dedup_key":      in.DedupKey,
+		})
+	}
+	if s.push != nil && in.UserID != "" {
+		s.dispatchPushAsync(in.UserID, map[string]any{
+			"title":        in.Title,
+			"body":         in.Body,
+			"kind":         in.Kind,
+			"workspace_id": in.WorkspaceID,
+			"task_id":      in.TaskID,
+			"schedule_id":  in.ScheduleID,
+			"url":          "/workspaces/" + in.WorkspaceID,
+			"tag":          in.DedupKey,
+		})
+	}
+	return true, nil
+}
+
+// NotifyWorkspaceChat sends Web Push taskbar notifications to workspace teammates when a new chat message arrives.
+func (s *Service) NotifyWorkspaceChat(ctx context.Context, workspaceID, senderID, senderName, channel, preview string) {
+	if s.push == nil || workspaceID == "" || senderID == "" {
+		return
+	}
+	recipients, err := s.repo.ListWorkspaceOtherMemberIDs(ctx, workspaceID, senderID)
+	if err != nil || len(recipients) == 0 {
+		return
+	}
+	title := senderName
+	if strings.TrimSpace(title) == "" {
+		title = "New workspace message"
+	}
+	if channel != "" {
+		title += " (#" + channel + ")"
+	}
+	payload := map[string]any{
+		"title":        title,
+		"body":         preview,
+		"kind":         KindChatMessage,
+		"workspace_id": workspaceID,
+		"url":          "/workspaces/" + workspaceID,
+		"tag":          "chat:" + workspaceID,
+	}
+	for _, uid := range recipients {
+		s.dispatchPushAsync(uid, payload)
+	}
+}
+
+func (s *Service) VAPIDPublicKey() string {
+	if s.push == nil {
+		return ""
+	}
+	return s.push.PublicKey()
+}
+
+func (s *Service) UpsertPushSubscription(ctx context.Context, userID, endpoint, p256dh, authSecret, userAgent string) error {
+	return s.repo.UpsertPushSubscription(ctx, userID, endpoint, p256dh, authSecret, userAgent)
+}
+
+func (s *Service) DeletePushSubscription(ctx context.Context, userID, endpoint string) error {
+	return s.repo.DeletePushSubscription(ctx, userID, endpoint)
+}
+
+func (s *Service) SendTestPush(ctx context.Context, userID string) (int, error) {
+	if s.push == nil {
+		return 0, errors.New("web push is not configured")
+	}
+	subs, err := s.repo.ListUserPushSubscriptions(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"title": "Coora Notifications Active",
+		"body":  "Desktop & taskbar notifications are working on this device.",
+		"kind":  "test",
+		"url":   "/",
+		"tag":   "coora-test",
+	})
+	sent := 0
+	for _, sub := range subs {
+		err := s.push.Send(ctx, sub, payload)
+		if errors.Is(err, webpush.ErrSubscriptionGone) {
+			_ = s.repo.DeletePushSubscription(ctx, userID, sub.Endpoint)
+			continue
+		}
+		if err == nil {
+			sent++
+		}
+	}
+	return sent, nil
+}
+
+func (s *Service) dispatchPushAsync(userID string, data map[string]any) {
+	body, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		subs, err := s.repo.ListUserPushSubscriptions(ctx, userID)
+		if err != nil || len(subs) == 0 {
+			return
+		}
+		for _, sub := range subs {
+			if err := s.push.Send(ctx, sub, body); errors.Is(err, webpush.ErrSubscriptionGone) {
+				_ = s.repo.DeletePushSubscription(ctx, userID, sub.Endpoint)
+			}
+		}
+	}()
 }
 
 func (s *Service) CancelTaskReminders(ctx context.Context, workspaceID, taskID string) error {
@@ -76,7 +211,7 @@ func (s *Service) ProcessDeadlines(ctx context.Context, workspaceID string, now 
 			dedup = fmt.Sprintf("task:%s:upcoming:%d", t.ID, dueUnix)
 		}
 
-		created, err := s.repo.CreateIdempotent(ctx, CreateInput{
+		created, err := s.Notify(ctx, CreateInput{
 			WorkspaceID: t.WorkspaceID,
 			UserID:      recipient,
 			TaskID:      &taskID,
@@ -125,7 +260,7 @@ func (s *Service) ProcessDeadlines(ctx context.Context, workspaceID string, now 
 			in.ScheduleID = &sid
 		}
 
-		created, err := s.repo.CreateIdempotent(ctx, in)
+		created, err := s.Notify(ctx, in)
 		if err != nil {
 			return summary, err
 		}

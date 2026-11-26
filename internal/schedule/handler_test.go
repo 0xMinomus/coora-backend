@@ -40,7 +40,7 @@ func (m *memScheduleRepo) ListSchedules(_ context.Context, workspaceID string) (
 	return out, nil
 }
 
-func (m *memScheduleRepo) CreateSchedule(_ context.Context, workspaceID, createdBy, title, description, location string, startsAt, endsAt time.Time) (Schedule, error) {
+func (m *memScheduleRepo) CreateSchedule(_ context.Context, workspaceID, createdBy, title, description, location, color string, startsAt, endsAt time.Time) (Schedule, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := Schedule{
@@ -51,6 +51,7 @@ func (m *memScheduleRepo) CreateSchedule(_ context.Context, workspaceID, created
 		StartsAt:       startsAt,
 		EndsAt:         endsAt,
 		LocationOrLink: location,
+		Color:          color,
 		CreatedBy:      createdBy,
 		CreatedAt:      time.Now().UTC(),
 		UpdatedAt:      time.Now().UTC(),
@@ -59,7 +60,7 @@ func (m *memScheduleRepo) CreateSchedule(_ context.Context, workspaceID, created
 	return s, nil
 }
 
-func (m *memScheduleRepo) UpdateSchedule(_ context.Context, workspaceID, scheduleID string, title, description, location *string, startsAt, endsAt *time.Time) (Schedule, error) {
+func (m *memScheduleRepo) UpdateSchedule(_ context.Context, workspaceID, scheduleID string, title, description, location, color *string, startsAt, endsAt *time.Time) (Schedule, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.schedules[scheduleID]
@@ -68,6 +69,9 @@ func (m *memScheduleRepo) UpdateSchedule(_ context.Context, workspaceID, schedul
 	}
 	if title != nil {
 		s.Title = *title
+	}
+	if color != nil {
+		s.Color = *color
 	}
 	if endsAt != nil {
 		s.EndsAt = *endsAt

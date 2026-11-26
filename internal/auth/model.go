@@ -31,21 +31,24 @@ type User struct {
 }
 
 type RefreshTokenRecord struct {
-	ID        string
-	UserID    string
-	TokenHash string
-	ExpiresAt time.Time
-	RevokedAt *time.Time
-	CreatedAt time.Time
+	ID              string
+	UserID          string
+	TokenHash       string
+	FamilyID        string
+	ExpiresAt       time.Time
+	FamilyExpiresAt *time.Time
+	RevokedAt       *time.Time
+	CreatedAt       time.Time
 }
 
 type GoogleLoginCodeRecord struct {
-	ID        string
-	CodeHash  string
-	UserID    string
-	ExpiresAt time.Time
-	UsedAt    *time.Time
-	CreatedAt time.Time
+	ID            string
+	CodeHash      string
+	UserID        string
+	CodeChallenge string
+	ExpiresAt     time.Time
+	UsedAt        *time.Time
+	CreatedAt     time.Time
 }
 
 type AuthResult struct {

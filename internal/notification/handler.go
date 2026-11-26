@@ -3,6 +3,7 @@ package notification
 import (
 	"crypto/subtle"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +27,11 @@ func (h *Handler) RegisterUserRoutes(protected *gin.RouterGroup) {
 	protected.GET("/notifications", h.list)
 	protected.PATCH("/notifications/:notificationId/read", h.markRead)
 	protected.POST("/notifications/read-all", h.markAllRead)
+
+	protected.GET("/notifications/push/vapid-public-key", h.vapidPublicKey)
+	protected.POST("/notifications/push/subscribe", h.subscribePush)
+	protected.DELETE("/notifications/push/subscribe", h.unsubscribePush)
+	protected.POST("/notifications/push/test", h.testPush)
 }
 
 func (h *Handler) RegisterWorkspaceRoutes(wsGroup *gin.RouterGroup) {
@@ -57,7 +63,11 @@ func (h *Handler) list(c *gin.Context) {
 }
 
 func (h *Handler) markRead(c *gin.Context) {
-	n, err := h.svc.MarkRead(c.Request.Context(), auth.UserID(c), c.Param("notificationId"))
+	notifID := c.Param("notificationId")
+	if !httputil.RequireUUID(c, notifID, "notificationId") {
+		return
+	}
+	n, err := h.svc.MarkRead(c.Request.Context(), auth.UserID(c), notifID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			httputil.NotFound(c, "not_found", "notification not found")
@@ -73,13 +83,73 @@ func (h *Handler) markAllRead(c *gin.Context) {
 	var req struct {
 		WorkspaceID string `json:"workspace_id"`
 	}
-	_ = c.ShouldBindJSON(&req)
-	updated, err := h.svc.MarkAllRead(c.Request.Context(), auth.UserID(c), strings.TrimSpace(req.WorkspaceID))
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	wsID := strings.TrimSpace(req.WorkspaceID)
+	if wsID != "" && !httputil.RequireUUID(c, wsID, "workspace_id") {
+		return
+	}
+	updated, err := h.svc.MarkAllRead(c.Request.Context(), auth.UserID(c), wsID)
 	if err != nil {
 		httputil.InternalError(c, "failed to mark notifications read")
 		return
 	}
 	httputil.JSON(c, http.StatusOK, gin.H{"updated_count": updated})
+}
+
+func (h *Handler) vapidPublicKey(c *gin.Context) {
+	pub := h.svc.VAPIDPublicKey()
+	if pub == "" {
+		httputil.Error(c, http.StatusServiceUnavailable, "push_unconfigured", "web push is not initialized", nil)
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{"public_key": pub})
+}
+
+func (h *Handler) subscribePush(c *gin.Context) {
+	var req PushSubscriptionInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	req.Endpoint = strings.TrimSpace(req.Endpoint)
+	req.Keys.P256DH = strings.TrimSpace(req.Keys.P256DH)
+	req.Keys.Auth = strings.TrimSpace(req.Keys.Auth)
+	if req.Endpoint == "" || !httputil.IsSafeURLOrText(req.Endpoint, true) || req.Keys.P256DH == "" || req.Keys.Auth == "" {
+		httputil.BadRequest(c, "validation_error", "endpoint, keys.p256dh, and keys.auth are required")
+		return
+	}
+	if err := h.svc.UpsertPushSubscription(c.Request.Context(), auth.UserID(c), req.Endpoint, req.Keys.P256DH, req.Keys.Auth, c.Request.UserAgent()); err != nil {
+		httputil.InternalError(c, "failed to save push subscription")
+		return
+	}
+	httputil.JSON(c, http.StatusCreated, gin.H{"subscribed": true})
+}
+
+func (h *Handler) unsubscribePush(c *gin.Context) {
+	var req struct {
+		Endpoint string `json:"endpoint"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	if err := h.svc.DeletePushSubscription(c.Request.Context(), auth.UserID(c), strings.TrimSpace(req.Endpoint)); err != nil {
+		httputil.InternalError(c, "failed to remove push subscription")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{"unsubscribed": true})
+}
+
+func (h *Handler) testPush(c *gin.Context) {
+	sent, err := h.svc.SendTestPush(c.Request.Context(), auth.UserID(c))
+	if err != nil {
+		httputil.Error(c, http.StatusServiceUnavailable, "push_unconfigured", err.Error(), nil)
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{"sent": sent})
 }
 
 func (h *Handler) syncWorkspaceDeadlines(c *gin.Context) {

@@ -1,9 +1,14 @@
 package realtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -15,6 +20,7 @@ var ErrLiveKitNotConfigured = errors.New("livekit is not configured")
 
 type VideoGrant struct {
 	RoomJoin       bool   `json:"roomJoin"`
+	RoomAdmin      bool   `json:"roomAdmin,omitempty"`
 	Room           string `json:"room"`
 	CanPublish     bool   `json:"canPublish"`
 	CanSubscribe   bool   `json:"canSubscribe"`
@@ -31,6 +37,7 @@ type LiveKitSigner struct {
 	url       string
 	apiKey    string
 	apiSecret string
+	http      *http.Client
 }
 
 func NewLiveKitSigner(url, apiKey, apiSecret string) *LiveKitSigner {
@@ -38,6 +45,7 @@ func NewLiveKitSigner(url, apiKey, apiSecret string) *LiveKitSigner {
 		url:       url,
 		apiKey:    apiKey,
 		apiSecret: apiSecret,
+		http:      &http.Client{Timeout: 4 * time.Second},
 	}
 }
 
@@ -86,6 +94,64 @@ func WorkspaceRoomName(workspaceID string) string {
 	return fmt.Sprintf("coora-ws-%s", workspaceID)
 }
 
+func (s *LiveKitSigner) RemoveParticipant(ctx context.Context, workspaceID, userID string) {
+	if !s.Configured() || workspaceID == "" || userID == "" {
+		return
+	}
+	s.postTwirp(ctx, WorkspaceRoomName(workspaceID), "RemoveParticipant", map[string]any{
+		"room":     WorkspaceRoomName(workspaceID),
+		"identity": userID,
+	})
+}
+
+func (s *LiveKitSigner) DeleteRoom(ctx context.Context, workspaceID string) {
+	if !s.Configured() || workspaceID == "" {
+		return
+	}
+	s.postTwirp(ctx, WorkspaceRoomName(workspaceID), "DeleteRoom", map[string]any{
+		"room": WorkspaceRoomName(workspaceID),
+	})
+}
+
+func (s *LiveKitSigner) postTwirp(ctx context.Context, roomName, method string, payload map[string]any) {
+	base := strings.TrimRight(s.url, "/")
+	switch {
+	case strings.HasPrefix(base, "wss://"):
+		base = "https://" + strings.TrimPrefix(base, "wss://")
+	case strings.HasPrefix(base, "ws://"):
+		base = "http://" + strings.TrimPrefix(base, "ws://")
+	case !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://"):
+		return
+	}
+
+	now := time.Now().UTC()
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, LiveKitClaims{
+		Video: VideoGrant{RoomAdmin: true, Room: roomName},
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    s.apiKey,
+			NotBefore: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(2 * time.Minute)),
+		},
+	})
+	signed, err := tok.SignedString([]byte(s.apiSecret))
+	if err != nil {
+		return
+	}
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/twirp/livekit.RoomService/"+method, bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+signed)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+}
+
 type VoiceSession struct {
 	ID          string     `json:"id" gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
 	WorkspaceID string     `json:"workspace_id" gorm:"column:workspace_id"`
@@ -129,38 +195,45 @@ func NewGormVoiceRepository(db *gorm.DB) *GormVoiceRepository {
 }
 
 func (r *GormVoiceRepository) JoinSession(ctx context.Context, workspaceID, roomName, userID string) (VoiceSession, []VoiceParticipant, error) {
-	sess, _, err := r.GetActiveSession(ctx, workspaceID)
-	if err != nil {
-		return VoiceSession{}, nil, err
-	}
-	if sess == nil {
-		created := VoiceSession{
-			WorkspaceID: workspaceID,
-			RoomName:    roomName,
-			Status:      "active",
-			StartedBy:   userID,
+	var sess VoiceSession
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_ = tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('voice_sess:' || ?))`, workspaceID).Error
+		var existing VoiceSession
+		err := tx.Where("workspace_id = ? AND status = 'active'", workspaceID).
+			Order("started_at DESC").
+			First(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			created := VoiceSession{
+				WorkspaceID: workspaceID,
+				RoomName:    roomName,
+				Status:      "active",
+				StartedBy:   userID,
+			}
+			if err := tx.Create(&created).Error; err != nil {
+				return err
+			}
+			sess = created
+		} else if err != nil {
+			return err
+		} else {
+			sess = existing
 		}
-		if err := r.db.WithContext(ctx).Create(&created).Error; err != nil {
-			return VoiceSession{}, nil, err
-		}
-		sess = &created
-	}
 
-	p := voiceParticipantRow{
-		WorkspaceID: workspaceID,
-		UserID:      userID,
-	}
-	if err := r.db.WithContext(ctx).
-		Clauses(clause.OnConflict{
+		p := voiceParticipantRow{
+			WorkspaceID: workspaceID,
+			UserID:      userID,
+		}
+		return tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "user_id"}},
 			DoUpdates: clause.Assignments(map[string]any{"joined_at": gorm.Expr("NOW()")}),
-		}).
-		Create(&p).Error; err != nil {
+		}).Create(&p).Error
+	})
+	if err != nil {
 		return VoiceSession{}, nil, err
 	}
 
 	participants, err := r.listParticipants(ctx, workspaceID)
-	return *sess, participants, err
+	return sess, participants, err
 }
 
 func (r *GormVoiceRepository) LeaveSession(ctx context.Context, workspaceID, userID string) (bool, []VoiceParticipant, error) {

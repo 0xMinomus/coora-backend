@@ -89,7 +89,7 @@ func NewRouter(d Deps) *gin.Engine {
 	rateLimitedAuth := api.Group("", authLimiter.Middleware())
 	d.AuthHandler.RegisterRoutes(rateLimitedAuth, authMW)
 	d.WorkspaceH.RegisterPublicRoutes(rateLimitedAuth)
-	d.GoogleH.RegisterRoutes(api, authMW)
+	d.GoogleH.RegisterRoutes(rateLimitedAuth, authMW)
 	d.RealtimeH.RegisterWSRoute(api)
 	if d.NotificationH != nil {
 		d.NotificationH.RegisterCronRoutes(api)
@@ -149,7 +149,7 @@ func sanitizeLogPath(rawPath string) string {
 	if err != nil {
 		return base + "?[redacted]"
 	}
-	for _, sensitive := range []string{"token", "code", "state", "refresh_token", "access_token"} {
+	for _, sensitive := range []string{"token", "ticket", "code", "state", "refresh_token", "access_token"} {
 		if q.Has(sensitive) {
 			q.Set(sensitive, "REDACTED")
 		}

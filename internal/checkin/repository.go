@@ -2,11 +2,11 @@ package checkin
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository interface {
@@ -14,7 +14,7 @@ type Repository interface {
 	ListByTask(ctx context.Context, workspaceID, taskID string) ([]Checkin, error)
 	ListBlockers(ctx context.Context, workspaceID, statusFilter string) ([]Checkin, error)
 	Create(ctx context.Context, in CreateInput) (Checkin, error)
-	FollowUp(ctx context.Context, workspaceID, checkinID, coordinatorID, blockerStatus, coordinatorNote string) (Checkin, error)
+	FollowUp(ctx context.Context, workspaceID, checkinID, coordinatorID, blockerStatus string, coordinatorNote *string) (Checkin, error)
 }
 
 type checkinRow struct {
@@ -71,6 +71,7 @@ func (r *GormRepository) ListByTask(ctx context.Context, workspaceID, taskID str
 		Joins("JOIN users u ON u.id = tc.author_id").
 		Where("tc.workspace_id = ? AND tc.task_id = ?", workspaceID, taskID).
 		Order("tc.created_at DESC").
+		Limit(200).
 		Scan(&out).Error
 	return out, err
 }
@@ -86,7 +87,7 @@ func (r *GormRepository) ListBlockers(ctx context.Context, workspaceID, statusFi
 		q = q.Where("tc.blocker_status = ?", statusFilter)
 	}
 	out := []Checkin{}
-	err := q.Order("tc.created_at DESC").Scan(&out).Error
+	err := q.Order("tc.created_at DESC").Limit(200).Scan(&out).Error
 	return out, err
 }
 
@@ -108,34 +109,35 @@ func (r *GormRepository) Create(ctx context.Context, in CreateInput) (Checkin, e
 	return r.getOne(ctx, in.WorkspaceID, row.ID)
 }
 
-func (r *GormRepository) FollowUp(ctx context.Context, workspaceID, checkinID, coordinatorID, blockerStatus, coordinatorNote string) (Checkin, error) {
-	var cur checkinRow
-	err := r.db.WithContext(ctx).Where("workspace_id = ? AND id = ?", workspaceID, checkinID).First(&cur).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return Checkin{}, ErrCheckinNotFound
-	}
-	if err != nil {
-		return Checkin{}, err
-	}
-
+func (r *GormRepository) FollowUp(ctx context.Context, workspaceID, checkinID, coordinatorID, blockerStatus string, coordinatorNote *string) (Checkin, error) {
 	updates := map[string]any{
 		"updated_at": gorm.Expr("NOW()"),
 	}
 	if blockerStatus != "" {
 		updates["blocker_status"] = blockerStatus
-		if blockerStatus == "resolved" {
+		switch blockerStatus {
+		case "resolved":
 			updates["resolved_by"] = coordinatorID
 			updates["resolved_at"] = gorm.Expr("COALESCE(resolved_at, NOW())")
+		case "open", "acknowledged", "none":
+			updates["resolved_by"] = nil
+			updates["resolved_at"] = nil
 		}
 	}
-	if coordinatorNote != "" {
-		updates["coordinator_note"] = strings.TrimSpace(coordinatorNote)
+	if coordinatorNote != nil {
+		updates["coordinator_note"] = strings.TrimSpace(*coordinatorNote)
 	}
 
-	if err := r.db.WithContext(ctx).Model(&checkinRow{}).
+	var row checkinRow
+	res := r.db.WithContext(ctx).Model(&row).
+		Clauses(clause.Returning{}).
 		Where("workspace_id = ? AND id = ?", workspaceID, checkinID).
-		Updates(updates).Error; err != nil {
-		return Checkin{}, err
+		Updates(updates)
+	if res.Error != nil {
+		return Checkin{}, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return Checkin{}, ErrCheckinNotFound
 	}
 	return r.getOne(ctx, workspaceID, checkinID)
 }

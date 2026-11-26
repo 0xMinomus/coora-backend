@@ -13,6 +13,8 @@ type rateBucket struct {
 	lastSeen time.Time
 }
 
+const maxRateLimitBuckets = 10000
+
 // RateLimiter provides lightweight per-IP token bucket limiting without external dependencies.
 type RateLimiter struct {
 	mu          sync.Mutex
@@ -53,6 +55,16 @@ func (rl *RateLimiter) Allow(key string) bool {
 
 	b, ok := rl.buckets[key]
 	if !ok {
+		if len(rl.buckets) >= maxRateLimitBuckets {
+			for k, old := range rl.buckets {
+				if now.Sub(old.lastSeen) > time.Minute {
+					delete(rl.buckets, k)
+				}
+			}
+			if len(rl.buckets) >= maxRateLimitBuckets {
+				rl.buckets = make(map[string]*rateBucket)
+			}
+		}
 		rl.buckets[key] = &rateBucket{tokens: rl.burst - 1, lastSeen: now}
 		return true
 	}
