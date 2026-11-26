@@ -1,89 +1,161 @@
 # HANDOFF.md — Panduan Integrasi Frontend (`coora-frontend` / Flutter Web)
 
-Tanggal: **2026-11-24** · Backend Branch: `main` · Status: **LIVE Stateful Server (`https://www.coora.tech` / `https://coora.tech` + `https://coora-workspace.vercel.app`)**
+Tanggal: **2026-11-26** · Backend Branch: `main` · Versi API: **v0.4** · Status: **LIVE Stateful Server (`https://www.coora.tech` / `https://coora.tech` + `https://coora-workspace.vercel.app`)**
 
-Dokumen ini adalah panduan cepat khusus untuk **Anggra (`coora-frontend`)**. Referensi payload lengkap ada di [ENDPOINT.md](ENDPOINT.md) dan spesifikasi mesin di [api/openapi.yaml](api/openapi.yaml).
+Dokumen ini adalah panduan integrasi & perubahan terbaru untuk **Anggra (`coora-frontend`)**. Referensi endpoint lengkap ada di [ENDPOINT.md](ENDPOINT.md) dan spesifikasi OpenAPI di [api/openapi.yaml](api/openapi.yaml).
 
-> **Status Produksi Aktif (`https://www.coora.tech`)**:  
-> Server VM `https://20-205-4-142.sslip.io` sudah mengizinkan origin `https://coora.tech`, `https://www.coora.tech`, dan `https://coora-workspace.vercel.app`, dengan redirect OAuth Google ke `https://coora.tech/`. Undangan link terbuka (`email == ""`) kini bersifat multi-use selama masa berlaku `expires_at` (tidak mati setelah 1 anggota masuk), dan izin Google Drive file baru memakai `type: "anyone"` agar tetap bisa diedit langsung di dalam `iframe` 1-tab Coora.
-
----
-
-## 1. Base URL & Kredensial Publik
-- **REST API Base URL**: `https://20-205-4-142.sslip.io` *(semua path API dimulai dengan `/api/v1`, kecuali callback OAuth `/auth/google/callback`)*
-- **WebSocket Base URL**: `wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws?token=<access_token>`
-- **Header wajib endpoint terproteksi**:
-  ```http
-  Authorization: Bearer <access_token>
-  ```
-- **Format Timestamp**: Semua waktu dikirim & diharapkan dalam **ISO 8601 UTC** (mis. `2026-11-22T08:15:00Z`). Konversi ke zona waktu lokal pengguna di UI Flutter.
-- **CORS & Redirect Aktif**: `https://coora.tech`, `https://www.coora.tech`, `https://coora-workspace.vercel.app` (+ `http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000` untuk lokal), dengan redirect sukses Google Login ke `https://coora.tech/auth/callback` dan Google Drive connect ke `https://coora.tech/`.
+> **Catatan Deployment & Migrasi (`2026-11-26`)**:  
+> Build Windows terbaru (`bin/coora-api.exe`) mencakup perbaikan keamanan (`BE-01`–`BE-09`), fix bug profil (`PATCH /auth/me` parsial), lampiran chat (`image`/`document`/`audio`), Google Forms & Notes, serta push notifikasi taskbar (Web Push RFC 8291/8292). Karena `AUTO_MIGRATE=true`, migrasi `000006` dan `000007` berjalan otomatis saat server restart memakai `DIRECT_URL`.
 
 ---
 
-## 2. Alur Masuk: Google-Only (`F-01`)
-- **Mode Produksi Aktif (`ALLOW_PASSWORD_AUTH=false`)**: Login/registrasi memakai akun Google (`/api/v1/auth/register` dan `/api/v1/auth/login` dinonaktifkan dengan `403 auth_method_disabled`). Gunakan alur Google Sign-In di bawah:
+## 1. Base URL & Perubahan Penting (Breaking / Wajib Diperbarui di FE)
+
+- **REST API Base URL**: `https://20-205-4-142.sslip.io` *(semua path API dimulai dengan `/api/v1`, kecuali alias callback `/auth/google/callback`)*
+- **WebSocket Base URL (Disarankan pakai Tiket Sekali Pakai)**:
+  1. Panggil `POST /api/v1/auth/ws-ticket` (header `Authorization: Bearer <access_token>`) → dapat `{"ticket": "...", "expires_in": 30}`.
+  2. Konek ke `wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws?ticket=<ws_ticket>` *(fallback `?token=<access_token>` atau `Bearer` header tetap didukung, tetapi `?ticket=` lebih aman agar JWT tidak masuk ke URL/history).*
+- **Format Timestamp**: Semua waktu dikirim & diharapkan dalam **ISO 8601 UTC** (mis. `2026-11-26T08:15:00Z`).
+- **Daftar Breaking Changes v0.4 untuk `coora-frontend`**:
+  1. **Google Drive OAuth (`F-06`)**: `GET /api/v1/google/oauth/url` sekarang mengembalikan **`410 Gone`**. Ganti ke alur tiket: panggil `POST /api/v1/google/oauth/ticket` (Bearer) → buka `https://20-205-4-142.sslip.io` + `start_url` (`/api/v1/google/oauth/start?ticket=...`) di tab baru.
+  2. **Google Login OAuth Redirect (`F-01`)**: `GET /api/v1/auth/google/url` sekarang **`410 Gone`**. Wajib pakai `GET /api/v1/auth/google/start` dengan PKCE S256 (lihat §2).
+  3. **Hapus Akun (`DELETE /api/v1/auth/me`)**: Kini **wajib** mengirim JSON body `{"confirm_email": "<email_akun>"}` (atau `{"email": "<email_akun>"}`); body kosong ditolak `400`.
+  4. **Edit Profil & Workspace Parsial**: `PATCH /api/v1/auth/me` dan `PATCH /api/v1/workspaces/:workspaceId` kini mendukung field parsial (`*string`). Mengirim `{"display_name": "..."}` tidak lagi menghapus `avatar_url` menjadi kosong, dan mengedit `name` workspace tidak menimpa `description`.
+  5. **Penurunan Role Owner (`PATCH .../members/:userId`)**: Menurunkan role satu-satunya `owner` ditolak dengan `409 last_owner`.
+
+---
+
+## 2. Alur Masuk: Google-Only + PKCE (`F-01`)
+
+- **Mode Produksi Aktif (`ALLOW_PASSWORD_AUTH=false`)**: `/api/v1/auth/register` dan `/api/v1/auth/login` dinonaktifkan (`403 auth_method_disabled`).
 
 Pilih salah satu dari 2 cara login di Flutter Web:
-1. **OAuth Redirect Browser (Paling mudah di Flutter Web, tanpa perlu setup GIS plugin):**
+1. **OAuth Redirect Browser dengan PKCE S256 (Disarankan untuk Web):**
+   - Generate random `code_verifier` di client (simpan sementara di `sessionStorage`), lalu hitung `code_challenge = base64url(sha256(code_verifier))` (tanpa padding `=`).
    - Arahkan browser ke:
-     `GET https://20-205-4-142.sslip.io/api/v1/auth/google/start?redirect_to=<URL_CALLBACK_FRONTEND>`
-     *(contoh local: `http://localhost:3000/auth/callback` — origin harus termasuk `CORS_ALLOWED_ORIGINS`)*.
-   - Setelah user login di Google, backend mengalihkan browser ke `<redirect_to>?code=<ONE_TIME_CODE>`.
-   - Halaman callback Flutter membaca query `code`, lalu memanggil:
-     `POST /api/v1/auth/google/exchange` dengan body `{"code": "<ONE_TIME_CODE>"}`.
-   - Backend membalas `{access_token, refresh_token, token_type, expires_at, user}` (`code` hanya berlaku 1x, TTL 5 menit).
-2. **Langsung dengan Google ID Token (bila memakai Google Identity Services / `google_sign_in`):**
-   - Kirim `POST /api/v1/auth/google` dengan body `{"id_token": "<GOOGLE_ID_TOKEN>"}` (Client ID Google yang dipakai harus sama dengan `GOOGLE_CLIENT_ID` backend).
+     `GET https://20-205-4-142.sslip.io/api/v1/auth/google/start?redirect_to=<URL_CALLBACK_FRONTEND>&code_challenge=<CHALLENGE>&code_challenge_method=S256`
+     *(backend akan menyetel cookie `coora_oauth_login` dan mengalihkan ke Google).*
+   - Setelah login sukses, Google kembali ke backend lalu backend me-redirect ke `<redirect_to>?code=<ONE_TIME_CODE>`.
+   - Halaman callback Flutter membaca `code` + `code_verifier` dari storage, lalu memanggil:
+     `POST /api/v1/auth/google/exchange` dengan body `{"code": "<ONE_TIME_CODE>", "code_verifier": "<CODE_VERIFIER>"}`.
+   - Backend membalas `{access_token, refresh_token, token_type, expires_at, user}` (`code` berlaku 1x, TTL 5 menit).
+2. **Langsung dengan Google ID Token (Google Identity Services / `google_sign_in`):**
+   - Kirim `POST /api/v1/auth/google` dengan body `{"id_token": "<GOOGLE_ID_TOKEN>"}`.
 
 ### Refresh Token & Logout
-- Access token berlaku 60 menit; perbarui dengan `POST /api/v1/auth/refresh` (`{"refresh_token"}`). Refresh token bersifat **single-use rotation** (simpan token baru setiap kali refresh sukses).
+- Access token berlaku 60 menit; perbarui dengan `POST /api/v1/auth/refresh` (`{"refresh_token"}`). Refresh token bersifat **atomik single-use rotation** dengan reuse/replay family revocation (30 hari). Selalu simpan token baru setiap refresh sukses.
 - Saat logout, panggil `POST /api/v1/auth/logout` (`{"refresh_token"}`) lalu hapus sesi lokal.
 
 ---
 
-## 3. Peta Layar `F-01` s/d `F-22` ke Endpoint Backend
+## 3. Peta Layar `F-01` s/d `F-23b` ke Endpoint Backend
 
 | Layar UI | Fitur / Kebutuhan | Endpoint & Keterangan |
 | --- | --- | --- |
-| **F-01** Masuk | Tombol *Lanjutkan dengan Google* | `GET /api/v1/auth/google/start?redirect_to=...` → `POST /api/v1/auth/google/exchange` (atau `POST /api/v1/auth/google`) |
-| **F-02** Beranda Baru Daftar | Checklist 4 langkah & input link undangan | `GET /api/v1/home` (baca objek `onboarding`: `has_workspace`, `has_invited_member`, `google_connected`, `has_task`) |
-| **F-03** Beranda Berjalan | Tugasmu lintas workspace, kartu workspace + %, Jadwal & Voice aktif, Butuh perhatian | `GET /api/v1/home` (`workspaces`, `my_tasks` lengkap dengan `urgency`, `upcoming_schedules`, `active_voice_sessions`, `needs_attention`, `unread_notifications`) |
+| **F-01** Masuk | *Lanjutkan dengan Google* | `GET /api/v1/auth/google/start?redirect_to=...&code_challenge=...&code_challenge_method=S256` → `POST /api/v1/auth/google/exchange` (atau `POST /api/v1/auth/google`) |
+| **F-02** Beranda Baru Daftar | Checklist 4 langkah & input link undangan | `GET /api/v1/home` (`onboarding`: `has_workspace`, `has_invited_member`, `google_connected`, `has_task`) |
+| **F-03** Beranda Berjalan | Tugas lintas workspace, progres %, Jadwal & Voice aktif, Butuh perhatian | `GET /api/v1/home` (`workspaces`, `my_tasks`, `upcoming_schedules`, `active_voice_sessions`, `needs_attention`, `unread_notifications`) |
 | **F-04** Buat Workspace | Modal buat kelompok | `POST /api/v1/workspaces` (`{"name","description"}`) |
-| **F-05** Undang Anggota | Buat link undangan | `POST /api/v1/workspaces/:workspaceId/invitations` (Owner) → gabungkan returned `token` ke link frontend |
-| **F-06** Hubungkan Google Drive | Cek & koneksi izin `drive.file` *(opsional saat onboarding)* | Cek `GET /api/v1/google/oauth/status`, bila belum hubung buka `GET /api/v1/google/oauth/url` di tab/window baru (jgn di iframe!) |
+| **F-05** Undang Anggota | Buat link undangan multi-use | `POST /api/v1/workspaces/:workspaceId/invitations` (Owner) → gabungkan `token` ke link frontend |
+| **F-06** Hubungkan Google Drive | Cek & koneksi `drive.file` *(tab baru, bukan iframe)* | Cek `GET /api/v1/google/oauth/status`. Jika belum terhubung: `POST /api/v1/google/oauth/ticket` → buka `GET /api/v1/google/oauth/start?ticket=<ticket>` di tab/window baru |
 | **F-07** Buat Tugas Pertama | Tambah tugas awal | `POST /api/v1/workspaces/:workspaceId/tasks` |
-| **F-08** / **F-09** Halaman Undangan | Pratinjau nama workspace, pengundang, jumlah anggota & status berlaku **sebelum login** | `GET /api/v1/invitations/preview?token=<TOKEN>` (`status`: `valid`, `expired`, `revoked`, `accepted`, atau `404` bila token tidak dikenal) |
-| **F-10** / **F-11** Masuk dari Undangan | Gabung setelah login | Simpan token undangan di storage sebelum redirect Google Login; setelah login sukses panggil `POST /api/v1/invitations/accept` (`{"token"}`) |
-| **F-12** Ringkasan Workspace | Header/detail workspace & status file Google | `GET /api/v1/workspaces/:id`, `/members`, `/tasks`, `/schedules`, `/google/files`, `/voice/active` |
-| **F-13** Papan Tugas (Kanban) | Filter status / milikku, drag-drop, cegah overwrite | `GET /workspaces/:id/tasks?status=...&assignee_id=me`, `PATCH /workspaces/:id/tasks/:taskId` (**selalu kirim `version`!** Bila dapat `409 version_conflict`, refresh board & tampilkan pesan) |
-| **F-14** / **F-14b** Detail Tugas & Check-in | Riwayat progres, lapor hambatan, tindak lanjut koordinator | `GET`/`POST /workspaces/:id/tasks/:taskId/checkins`, `GET /workspaces/:id/checkins/blockers`, `PATCH /workspaces/:id/checkins/:checkinId` (Owner) |
-| **F-15** Chat Kelompok | Riwayat pesan, voice note, edit/hapus pesan sendiri, real-time | `GET`/`POST /workspaces/:id/messages`, `POST .../voice-notes`, `POST .../messages/voice-note`, `GET .../voice-notes/:voiceNoteId` (`Bearer` atau `?token=`), `PATCH`/`DELETE .../messages/:messageId` + WS `chat.message_*` |
-| **F-16** Voice Room | Live audio + online presence | `GET .../voice/active`, `POST .../voice/token` → konek pakai `livekit_client` dengan `livekit_url` & `token`; saat keluar **wajib** panggil `POST .../voice/leave` |
-| **F-17** / **F-18** Kalender Kelompok | Jadwal rapat + deadline + slot availability (`FR-19`) | `GET`/`POST`/`PATCH`/`DELETE /workspaces/:id/schedules`, plus `GET`/`POST`/`DELETE /workspaces/:id/availabilities` |
-| **F-19** Pusat Notifikasi | Badge unread & daftar notifikasi lintas workspace | `GET /api/v1/notifications`, `PATCH /notifications/:id/read`, `POST /notifications/read-all` *(dan tombol/opsional `POST /workspaces/:id/notifications/sync-deadlines`)* |
-| **F-20** File Kelompok & Editor | Buat / tautkan Google Docs, Sheets, Slides | `GET`/`POST /workspaces/:id/google/files`, `POST .../google/files/link`, `DELETE .../google/files/:linkId` |
-| **F-21** Pengaturan Workspace | Ubah workspace, role anggota, kelola undangan | `PATCH`/`DELETE /workspaces/:id`, `PATCH`/`DELETE /workspaces/:id/members/:userId`, `GET`/`DELETE /workspaces/:id/invitations/:invId` |
-| **F-22** / **F-23** Menu Profil, Putus Drive & Hapus Akun | Edit profil, status Drive, logout, hapus akun (`F-23b`) | `GET`/`PATCH`/`DELETE /api/v1/auth/me` *(DELETE mengembalikan `409 sole_owner` bila masih menjadi satu-satunya koordinator di workspace beranggota >1)*, `GET`/`DELETE /api/v1/google/oauth`, `POST /api/v1/auth/logout` |
+| **F-08** / **F-09** Halaman Undangan | Pratinjau undangan sebelum login | `GET /api/v1/invitations/preview?token=<TOKEN>` (`status`: `valid`, `expired`, `revoked`, `accepted`, atau `404`) |
+| **F-10** / **F-11** Masuk dari Undangan | Gabung setelah login | Simpan token undangan di storage sebelum OAuth redirect; setelah login panggil `POST /api/v1/invitations/accept` (`{"token"}`) |
+| **F-12** Ringkasan Workspace | Detail workspace & file Google | `GET /api/v1/workspaces/:id`, `/members`, `/tasks`, `/schedules`, `/google/files`, `/voice/active` |
+| **F-13** Papan Tugas (Kanban) | Filter status / `assignee_id=me`, drag-drop | `GET /workspaces/:id/tasks?...`, `PATCH /workspaces/:id/tasks/:taskId` (**selalu kirim `version`**, tangani `409 version_conflict`) |
+| **F-14** / **F-14b** Detail Tugas & Check-in | Progres, blocker, tindak lanjut | `GET`/`POST .../tasks/:taskId/checkins`, `GET .../checkins/blockers`, `PATCH .../checkins/:checkinId` (Owner) |
+| **F-15** Chat Kelompok | Teks, Voice Note, **Foto, Dokumen, Audio**, reply/edit/hapus, real-time | `GET`/`POST .../messages`, `POST .../attachments`, `POST .../messages/attachment`, `GET .../attachments/:attachmentId`, `POST .../voice-notes`, `POST .../messages/voice-note`, `GET .../voice-notes/:voiceNoteId`, `PATCH`/`DELETE .../messages/:messageId` + WS `chat.message_*` |
+| **F-16** Voice Room | Live audio + online presence | `GET .../voice/active`, `POST .../voice/token` → `livekit_client`; saat keluar wajib panggil `POST .../voice/leave`; `POST .../voice/end` (Owner) |
+| **F-17** / **F-18** Kalender Kelompok | Jadwal rapat (`color`), deadline, availability | `GET`/`POST`/`PATCH`/`DELETE .../schedules` (mendukung field `color`), `GET`/`POST`/`DELETE .../availabilities` |
+| **F-19** Pusat Notifikasi & **Push Taskbar** | In-app notif, WS live, & **Web Push OS** | `GET /notifications`, `PATCH /notifications/:id/read`, `POST /notifications/read-all`, WS `notification.created`, + `/notifications/push/vapid-public-key`, `POST`/`DELETE /notifications/push/subscribe`, `POST /notifications/push/test` |
+| **F-20** File Kelompok & Editor | Docs, Sheets, Slides, **Forms, & Notes** | `GET`/`POST .../google/files` (`type`: `doc\|sheet\|slide\|form\|note`), `POST .../google/files/link`, `DELETE .../google/files/:linkId` |
+| **F-21** Pengaturan Workspace | Info workspace, role member, undangan | `PATCH`/`DELETE /workspaces/:id`, `PATCH`/`DELETE .../members/:userId`, `GET`/`POST`/`DELETE .../invitations` (semua Owner-only kecuali keluar sendiri `DELETE .../members/:selfId`) |
+| **F-22** / **F-23** Profil, Putus Drive, Hapus Akun | Edit nama/avatar parsial, disconnect Drive, hapus akun | `GET`/`PATCH /api/v1/auth/me`, `DELETE /api/v1/auth/me` (`{"confirm_email"}`), `GET`/`DELETE /api/v1/google/oauth`, `POST /api/v1/auth/logout` |
 
 ---
 
-## 4. Aturan Teknis Penting Saat Integrasi
-1. **Google Docs/Sheets/Slides Embed (`F-20`) — Keep-Alive DOM Iframe 1-Tab (Update 2026-11-24)**:
-   - **Header Vercel (`web/vercel.json`)**: Penghapusan `Cross-Origin-Embedder-Policy: credentialless` dan `Cross-Origin-Opener-Policy: same-origin` sudah terverifikasi live di `https://www.coora.tech/`. Pastikan keduanya tetap **tidak** dipasang lagi agar `iframe` Google Docs tidak terblokir di Firefox (`NS_ERROR_DOM_COEP_FAILED`) maupun Chromium (`refused to connect`). *(Build `--wasm` / `skwasm` tetap aman via fallback single-threaded Wasm.)*
-   - **Bug yang wajib diperbaiki di FE (`lib/features/files/files_page.dart` & `lib/app/router.dart`) — Jangan Destroy/Recreate `<iframe>` saat pindah file atau pindah tab workspace**:
-     - Saat ini `files_page.dart` hanya me-render 1 `_Embed(key: ValueKey('${f.id}-$_preview'))` aktif, sehingga tiap kali user pindah dari File A → File B → File A (atau pindah ke `/w/:id/chat` lalu balik ke `/w/:id/file` di `ShellRoute`), Flutter menghancurkan elemen `<iframe>` lama dan membuat `<iframe>` baru dari nol.
-     - Akibatnya, sesi Google Docs lama belum langsung timeout di server Google dan `<iframe>` baru memunculkan **pengunjung "Anonim" tambahan tiap kali ganti file/tab** (makin sering pindah, makin banyak Anonim menumpuk), sekaligus menghapus state/sesi `Sign in` di iframe tersebut.
-     - **Fix yang diharapkan (sesuai filosofi Coora 1 aplikasi / 1 tab tanpa buka tab baru, dan temuan `FINDINGS.md` §5)**:
-       1. Di `files_page.dart`: simpan daftar file yang sudah dibuka pada sesi workspace lalu render memakai **`IndexedStack` / `Stack` + `Offstage`** (key per `fileId + previewMode`) agar DOM `<iframe>` file yang sudah dibuka tetap hidup di background, tidak reload ulang, dan tidak memicu Anonim baru.
-       2. Di `router.dart` / `WorkspaceFrame`: jika memungkinkan, pertahankan state/DOM `FilesPage` (atau `StatefulShellRoute` / `Offstage` untuk route `file` dalam workspace aktif) saat user bolak-balik antara Chat/Tugas/Kalender/File sehingga `<iframe>` dokumen tidak hancur setiap pindah menu workspace.
-   - **Mode Default & OAuth**:
-     - Tetap render `embed_url` (`/edit`) secara default di `iframe` Flutter Web (`HtmlElementView`, tanpa `sandbox` yang membuang `allow-same-origin`) agar kolaborasi edit berjalan penuh di dalam 1 tab Coora (backend menjaga izin Drive `type: "anyone"` untuk kebutuhan embed ini). Tetap sediakan toggle `preview_url` (`Baca saja`) dan tombol fallback `web_view_url` (`Buka di Google`).
-     - Jika `POST /workspaces/:id/google/files` membalas `409 google_not_connected`, arahkan user menjalankan alur `F-06` (`GET /api/v1/google/oauth/url`) di tab baru.
+## 4. Cara Gunakan Fitur Baru (`v0.4`) di Frontend
+
+### A. Hubungkan Google Drive via Ticket (`F-06`)
+```dart
+// 1. Minta tiket sekali pakai (Bearer auth wajib)
+// POST /api/v1/google/oauth/ticket -> {"ticket": "...", "start_url": "/api/v1/google/oauth/start?ticket=...", "expires_in": 120}
+// 2. Buka di tab browser baru (JANGAN di iframe):
+// window.open("https://20-205-4-142.sslip.io" + startUrl, "_blank");
+```
+Setelah selesai, Google me-redirect ke `GOOGLE_OAUTH_SUCCESS_REDIRECT?google_connected=1` dan frontend me-refresh `GET /api/v1/google/oauth/status`.
+
+### B. Upload & Render Lampiran Chat: Foto, Dokumen, Audio (`F-15`)
+- **Upload + kirim sekaligus (1-langkah)**:
+  `POST /api/v1/workspaces/:workspaceId/messages/attachment` (`multipart/form-data`)
+  - Field file: `file` *(alias `attachment`, `image`, `document`, `audio` juga diterima)* — maks **10 MiB** per file (kuota workspace 200 file / 100 MiB).
+  - Field opsional: `channel` (default `"general"`), `content` (caption), `reply_to_id`.
+  - Tipe yang didukung (verifikasi magic bytes di server):
+    - `image`: PNG, JPEG, GIF, WebP
+    - `document`: PDF, DOCX, XLSX, PPTX, DOC, XLS, PPT, ZIP, TXT, CSV, MD, JSON
+    - `audio`: WebM, OGG, MP4/M4A, MP3/MPEG, WAV, AAC, FLAC
+- **Upload terpisah (2-langkah)**:
+  1. `POST /workspaces/:id/attachments` → balas `201`: `{id, kind, file_name, file_url, mime_type, size_bytes}`
+  2. `POST /workspaces/:id/messages` JSON:
+     `{"channel":"general","message_type":"image"|"document"|"audio","attachment_id":"<id>","content":"caption"}`
+- **Render / Download (`GET .../attachments/:attachmentId` atau `.../voice-notes/:voiceNoteId`)**:
+  - Agar token JWT tidak terekspos di DOM `<img src>` / `<audio src>`, panggil `POST /api/v1/auth/ws-ticket` → tempelkan `?ticket=<ws_ticket>` pada URL file/audio *(catat: tiket berlaku 30 detik & sekali pakai; untuk audio seekable/`206`, gunakan `Authorization: Bearer` via `fetch`→`Blob URL` atau `?token=<access_token>` jika diperlukan)*.
+
+### C. Google Forms & Google Notes (`F-20`)
+- **Buat baru**: `POST /api/v1/workspaces/:workspaceId/google/files`
+  ```json
+  { "title": "Kuesioner Evaluasi", "type": "form", "role": "writer" }
+  ```
+  *(nilai `type`: `doc`, `sheet`, `slide`, `form`, `note`)*
+- **Tautkan link yang sudah ada**: `POST /api/v1/workspaces/:workspaceId/google/files/link`
+  Mendukung URL Google Docs, Sheets, Slides, **Google Forms** (`/forms/d/...` & `/forms/d/e/...`), dan **Google Keep Notes** (`https://keep.google.com/u/0/#NOTE/...`).
+- **Rendering di UI**:
+  - Untuk `form`: gunakan `preview_url` (`/viewform?embedded=true`) di `iframe` untuk pengisian form, dan tombol `web_view_url` ("Buka di Google") untuk edit form.
+  - Untuk `note`: jika dibuat lewat backend (Google Docs mode ringkas `?rm=minimal`), render `embed_url` / `preview_url` di `iframe`; jika tautan eksternal `keep.google.com`, sediakan tombol **"Buka di Google"** (`web_view_url`) karena Keep dapat menolak embed cross-origin.
+
+### D. Notifikasi Taskbar OS via Web Push (`F-19`)
+1. Daftarkan Service Worker di Flutter Web (`web/sw.js` atau gabungkan di `flutter_service_worker.js` custom).
+2. Ambil VAPID public key dari `GET /api/v1/notifications/push/vapid-public-key` → `{"public_key": "<base64url>"}`.
+3. Panggil `registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` di browser, lalu kirim hasil JSON subscription ke backend:
+   `POST /api/v1/notifications/push/subscribe`
+   ```json
+   {
+     "endpoint": "https://fcm.googleapis.com/...",
+     "keys": {
+       "p256dh": "...",
+       "auth": "..."
+     }
+   }
+   ```
+4. **Payload JSON yang dikirim backend ke event `push` Service Worker**:
+   ```json
+   {
+     "title": "Andika (#general)",
+     "body": "Tolong cek PR terbaru",
+     "kind": "chat_message",
+     "workspace_id": "uuid",
+     "task_id": "",
+     "schedule_id": "",
+     "url": "/workspaces/uuid",
+     "tag": "chat:uuid"
+   }
+   ```
+   Di event `push` SW: `event.waitUntil(self.registration.showNotification(data.title, { body: data.body, tag: data.tag, data: { url: data.url } }))`.
+   Di `notificationclick`: fokus/buka `clients.openWindow(event.notification.data.url)`.
+5. Saat user mematikan notifikasi atau logout, panggil `DELETE /api/v1/notifications/push/subscribe` (`{"endpoint": "..."}`). Untuk verifikasi cepat, panggil `POST /api/v1/notifications/push/test`.
+
+---
+
+## 5. Aturan Teknis Penting Saat Integrasi
+
+1. **Google Embed (`F-20`) — Keep-Alive DOM Iframe 1-Tab**:
+   - Header Vercel `web/vercel.json` tetap **tidak** memakai `COEP: credentialless` dan `COOP: same-origin` agar iframe Google tidak terblokir (`FINDINGS.md` §5).
+   - Simpan instance `<iframe>` yang sudah dibuka dengan `IndexedStack` / `Offstage` per `fileId + previewMode` agar tidak memicu penumpukan pengunjung "Anonim" saat user berpindah antar file/tab.
 2. **WebSocket Keepalive & Reconnect**:
    - Kirim teks `"ping"` tiap ~25–30 detik (server membalas `{"type":"pong"}`).
-   - Ketika koneksi WS sempat putus lalu tersambung lagi, **selalu re-fetch** REST endpoint aktif (`tasks`, `messages`, `schedules`, `home`) karena event yang lewat saat offline tidak di-replay oleh hub.
+   - Tangani seluruh event baru termasuk `notification.created` dan `chat.message_created` (dengan metadata `attachment_*` & `message_type`).
+   - Saat reconnect setelah putus, **selalu re-fetch** REST endpoint aktif (`tasks`, `messages`, `schedules`, `notifications`, `home`).
 3. **Konflik Optimistik Kanban (`409 version_conflict`)**:
-   - Setiap `PATCH /tasks/:taskId` sebaiknya menyertakan `version` terakhir yang tampil di UI. Bila dua anggota memindahkan kartu bersamaan, anggota kedua menerima `409`; UI harus me-refresh daftar tugas dan memberi tahu user agar tidak menimpa diam-diam.
+   - Selalu sertakan `version` pada `PATCH /tasks/:taskId`; jika `409`, refresh papan dan tampilkan notifikasi konflik.
 4. **Scope yang Sengaja Belum Ada**:
-   - Fitur AI Final Day (`F-30`–`F-32`) serta usulan pasca-semifinal kamera/screen share (`FR-20`, `FR-21`) belum diimplementasikan sesuai batas scope Semifinal.
+   - Fitur AI Final Day (`F-30`–`F-32`) serta kamera/screen share (`FR-20`, `FR-21`) belum diimplementasikan di backend.
