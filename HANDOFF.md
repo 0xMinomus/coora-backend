@@ -116,7 +116,7 @@ Setelah selesai, Google me-redirect ke `GOOGLE_OAUTH_SUCCESS_REDIRECT?google_con
 ### D. Notifikasi Taskbar OS via Web Push (`F-19`)
 1. Daftarkan Service Worker di Flutter Web (`web/sw.js` atau gabungkan di `flutter_service_worker.js` custom).
 2. Ambil VAPID public key dari `GET /api/v1/notifications/push/vapid-public-key` → `{"public_key": "<base64url>"}`.
-3. Panggil `registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` di browser, lalu kirim hasil JSON subscription ke backend:
+3. Panggil `registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` di browser, lalu kirim hasil JSON subscription ke backend (`endpoint` wajib **HTTPS publik** yang valid dan kunci P-256/`auth` harus valid RFC 8291; satu user maks **20 perangkat**, dan `endpoint` milik akun lain ditolak `409 push_endpoint_conflict`):
    `POST /api/v1/notifications/push/subscribe`
    ```json
    {
