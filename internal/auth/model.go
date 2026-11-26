@@ -31,28 +31,6 @@ func NormalizeUsername(raw string) (string, error) {
 	return cleaned, nil
 }
 
-func baseUsernameFromEmail(email string) string {
-	local := strings.ToLower(strings.SplitN(strings.TrimSpace(email), "@", 2)[0])
-	var b strings.Builder
-	for i := 0; i < len(local) && b.Len() < 20; i++ {
-		ch := local[i]
-		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' {
-			b.WriteByte(ch)
-		}
-	}
-	res := b.String()
-	if res == "" {
-		res = "user"
-	}
-	for len(res) < 3 {
-		res += "0"
-	}
-	if len(res) > 20 {
-		res = res[:20]
-	}
-	return res
-}
-
 type User struct {
 	ID                string     `json:"id"`
 	Email             string     `json:"email"`

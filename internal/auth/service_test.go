@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,32 +55,6 @@ func newMemAuthRepo() *memAuthRepo {
 	}
 }
 
-func (m *memAuthRepo) pickUniqueUsernameLocked(email, excludeID string) string {
-	base := baseUsernameFromEmail(email)
-	candidate := base
-	for i := 1; i <= 50; i++ {
-		if i > 1 {
-			suffix := fmt.Sprintf("_%d", i)
-			prefix := base
-			if len(prefix) > 20-len(suffix) {
-				prefix = prefix[:20-len(suffix)]
-			}
-			candidate = prefix + suffix
-		}
-		taken := false
-		for id, u := range m.users {
-			if u.DeletedAt == nil && id != excludeID && strings.EqualFold(u.Username, candidate) {
-				taken = true
-				break
-			}
-		}
-		if !taken {
-			return candidate
-		}
-	}
-	return base
-}
-
 func (m *memAuthRepo) CreateUser(_ context.Context, email, passwordHash, displayName string) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -95,7 +68,6 @@ func (m *memAuthRepo) CreateUser(_ context.Context, email, passwordHash, display
 		Email:        email,
 		PasswordHash: passwordHash,
 		AuthProvider: "local",
-		Username:     m.pickUniqueUsernameLocked(email, id),
 		DisplayName:  displayName,
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -119,9 +91,6 @@ func (m *memAuthRepo) UpsertGoogleUser(_ context.Context, googleSub, email, disp
 		u.GoogleSub = &sub
 		u.AuthProvider = "google"
 		u.PasswordHash = ""
-		if u.Username == "" {
-			u.Username = m.pickUniqueUsernameLocked(email, id)
-		}
 		m.users[id] = u
 		m.bySub[googleSub] = id
 		if wasNoSub {
@@ -143,7 +112,6 @@ func (m *memAuthRepo) UpsertGoogleUser(_ context.Context, googleSub, email, disp
 		Email:        email,
 		GoogleSub:    &sub,
 		AuthProvider: "google",
-		Username:     m.pickUniqueUsernameLocked(email, id),
 		DisplayName:  displayName,
 		AvatarURL:    avatarURL,
 		CreatedAt:    now,
@@ -205,14 +173,16 @@ func (m *memAuthRepo) UpdateProfile(_ context.Context, id string, displayName, a
 	}
 	if username != nil {
 		cleanUser := strings.ToLower(strings.TrimSpace(*username))
-		if !strings.EqualFold(cleanUser, u.Username) {
-			for otherID, other := range m.users {
-				if other.DeletedAt == nil && otherID != id && strings.EqualFold(other.Username, cleanUser) {
-					return User{}, ErrUsernameTaken
+		if !strings.EqualFold(cleanUser, u.Username) || u.UsernameChangedAt == nil {
+			if !strings.EqualFold(cleanUser, u.Username) {
+				for otherID, other := range m.users {
+					if other.DeletedAt == nil && otherID != id && strings.EqualFold(other.Username, cleanUser) {
+						return User{}, ErrUsernameTaken
+					}
 				}
+				u.Username = cleanUser
 			}
 			now := time.Now().UTC()
-			u.Username = cleanUser
 			u.UsernameChangedAt = &now
 		}
 	}
@@ -956,8 +926,8 @@ func TestUsernamePersistenceValidationUniquenessAndAvailability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertGoogleUser u2: %v", err)
 	}
-	if u1.Username != "budi" || u2.Username == "" || u2.Username == u1.Username {
-		t.Fatalf("expected unique auto-seeded usernames, got u1=%q u2=%q", u1.Username, u2.Username)
+	if u1.Username != "" || u1.UsernameChangedAt != nil || u2.Username != "" {
+		t.Fatalf("expected new signups to start with empty username for /complete-profile, got u1=%q u2=%q", u1.Username, u2.Username)
 	}
 
 	tok1, _, _ := tm.IssueAccessToken(u1)

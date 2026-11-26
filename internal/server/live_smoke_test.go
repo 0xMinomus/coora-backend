@@ -167,10 +167,10 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &auth2)
 
-	// 3. /me + username update/collision + Refresh rotation
+	// 3. /me (new account starts with empty username so /complete-profile triggers) + username update/collision + Refresh rotation
 	w = doReq(http.MethodGet, "/api/v1/auth/me", auth1.Data.AccessToken, nil)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"`) {
-		t.Fatalf("/me failed or missing username: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":""`) {
+		t.Fatalf("/me failed or expected empty initial username on new signup: %d %s", w.Code, w.Body.String())
 	}
 	customU1 := "smoke_" + tag
 	w = doReq(http.MethodPatch, "/api/v1/auth/me", auth1.Data.AccessToken, map[string]string{
