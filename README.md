@@ -80,6 +80,8 @@ Lihat [.env.example](.env.example). Variabel sensitif (`DATABASE_URL`, `JWT_SECR
 
 ## Provenance
 
-Repo/instruksi awal disiapkan dengan bantuan Codex atas instruksi Andika pada 19 November 2026.
-Material bantuan AI selanjutnya dicatat untuk deklarasi kompetisi.
-Sebelum Final Day catat SHA awal; setelah build catat SHA akhir, perubahan dan kontribusi.
+- **Penanggung jawab manusia**: Art Darrell Ridel Rumagit (desain skema & implementasi backend Go + PostgreSQL + deployment Azure VM) dan I Komang Andika Putra (PM, penetapan scope/stack, review arsitektur & deployment).
+- **Deklarasi bantuan AI (sesuai aturan *Handbook STACK 2026*)**:
+  - **OpenAI Codex**: membantu pembuatan scaffold awal repository `coora-backend`, struktur instruksi, serta dokumentasi bootstrap pada 19 November 2026.
+  - **Antigravity / AI Coding Assistant (Google Deepmind)**: membantu implementasi iteratif handler/repository Go, migrasi SQL `000001`–`000007`, remediasi audit keamanan (`BE-01`–`BE-09`, anti-SSRF Web Push, PKCE/ticket OAuth), penulisan unit test (`internal/*/*_test.go`), serta sinkronisasi kontrak `ENDPOINT.md` & `api/openapi.yaml`.
+- **Verifikasi manusia & acuan**: Seluruh keluaran AI ditinjau, diformat (`gofmt`), diperiksa (`go vet`), diuji (`go test -race -count=1 ./...`), dan dikompilasi ulang menjadi biner produksi `bin/coora-api.exe` oleh tim manusia. Riwayat commit penuh dapat ditelusuri lewat `git log` pada `0xMinomus/coora-backend`.

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Coora Backend API
-  version: 0.2.0
+  version: 0.4.0
   description: >
     REST & Realtime API contract for Coora Student Space (Tim 0xAlpha, STACK 2026).
     All protected endpoints require `Authorization: Bearer <access_token>`.
@@ -370,6 +370,16 @@ paths:
       parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
       responses:
         '201': { description: Invitation created with one-time token }
+  /api/v1/workspaces/{workspaceId}/invitations/{invitationId}:
+    delete:
+      tags: [Workspaces]
+      security: [{ BearerAuth: [] }]
+      summary: Revoke workspace invitation (Owner only)
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: invitationId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Invitation revoked }
   /api/v1/workspaces/{workspaceId}/tasks:
     get:
       tags: [Tasks]
@@ -461,6 +471,26 @@ paths:
       parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
       responses:
         '201': { description: Message created }
+        '413': { description: Oversized JSON payload (>64 KiB); use multipart attachment endpoint }
+  /api/v1/workspaces/{workspaceId}/messages/{messageId}:
+    patch:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      summary: Edit own message content
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: messageId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Message updated }
+    delete:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      summary: Delete own message and cascade-clean attached voice note or attachment
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: messageId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Message deleted }
   /api/v1/workspaces/{workspaceId}/attachments:
     post:
       tags: [Chat]
@@ -508,7 +538,7 @@ paths:
     get:
       tags: [Chat]
       security: [{ BearerAuth: [] }]
-      summary: Stream stored voice note audio (Bearer header or ?token= JWT, supports byte ranges)
+      summary: Stream stored voice note audio (Bearer header, ?ticket=, or legacy ?token=, supports byte ranges)
       parameters:
         - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
         - { in: path, name: voiceNoteId, required: true, schema: { type: string, format: uuid } }
@@ -528,12 +558,81 @@ paths:
       parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
       responses:
         '201': { description: Schedule created }
+  /api/v1/workspaces/{workspaceId}/schedules/{scheduleId}:
+    patch:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: scheduleId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Schedule updated }
+    delete:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: scheduleId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Schedule deleted }
+  /api/v1/workspaces/{workspaceId}/availabilities:
+    get:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Workspace member availability slots }
+    post:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Availability slot created }
+  /api/v1/workspaces/{workspaceId}/availabilities/{availabilityId}:
+    delete:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: availabilityId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Availability slot deleted }
+  /api/v1/workspaces/{workspaceId}/reminders:
+    get:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Workspace reminders }
+    post:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Reminder created }
+  /api/v1/workspaces/{workspaceId}/reminders/{reminderId}:
+    patch:
+      tags: [Schedules]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: reminderId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Reminder delivery status updated }
   /api/v1/notifications:
     get:
       tags: [Notifications]
       security: [{ BearerAuth: [] }]
       responses:
         '200': { description: User notifications }
+        '400': { description: Invalid workspace_id UUID query }
+  /api/v1/notifications/{notificationId}/read:
+    patch:
+      tags: [Notifications]
+      security: [{ BearerAuth: [] }]
+      parameters: [{ in: path, name: notificationId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Notification marked read }
   /api/v1/notifications/read-all:
     post:
       tags: [Notifications]
@@ -551,9 +650,11 @@ paths:
     post:
       tags: [Notifications]
       security: [{ BearerAuth: [] }]
-      summary: Register browser PushSubscription for OS/taskbar notifications
+      summary: Register browser PushSubscription for OS/taskbar notifications (public HTTPS required, max 20 per account)
       responses:
         '201': { description: Subscribed }
+        '400': { description: Invalid or non-public/SSRF push endpoint or invalid RFC 8291 keys }
+        '409': { description: Endpoint belongs to another account or per-user subscription quota (20) exceeded }
     delete:
       tags: [Notifications]
       security: [{ BearerAuth: [] }]
@@ -635,6 +736,16 @@ paths:
       parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
       responses:
         '201': { description: Linked existing Google Doc/Sheet/Slide/Form/Note }
+  /api/v1/workspaces/{workspaceId}/google/files/{linkId}:
+    delete:
+      tags: [Google]
+      security: [{ BearerAuth: [] }]
+      summary: Unlink Google file from workspace (Owner or original uploader)
+      parameters:
+        - { in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: linkId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: File unlinked }
   /api/v1/workspaces/{workspaceId}/voice/active:
     get:
       tags: [Realtime]
