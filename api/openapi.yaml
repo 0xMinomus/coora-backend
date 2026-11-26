@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Coora Backend API
-  version: 0.4.0
+  version: 0.4.1
   description: >
     REST & Realtime API contract for Coora Student Space (Tim 0xAlpha, STACK 2026).
     All protected endpoints require `Authorization: Bearer <access_token>`.
@@ -483,6 +483,32 @@ paths:
       responses:
         '201': { description: Message created }
         '413': { description: Oversized JSON payload (>64 KiB); use multipart attachment endpoint }
+  /api/v1/workspaces/{workspaceId}/messages/read:
+    post:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      summary: Monotonically advance caller chat read receipt to message.created_at and broadcast receipt.updated
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message_id]
+              properties:
+                message_id: { type: string, format: uuid }
+      responses:
+        '200': { description: Read receipt updated or already at/ahead of target message }
+        '404': { description: Message not found in workspace }
+  /api/v1/workspaces/{workspaceId}/messages/reads:
+    get:
+      tags: [Chat]
+      security: [{ BearerAuth: [] }]
+      summary: List per-member chat last_read_at timestamps in workspace
+      parameters: [{ in: path, name: workspaceId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: 'Array of {user_id, last_read_at} read receipts' }
   /api/v1/workspaces/{workspaceId}/messages/{messageId}:
     patch:
       tags: [Chat]

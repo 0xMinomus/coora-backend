@@ -113,6 +113,11 @@ type CreateInput struct {
 	ReplyToID    *string
 }
 
+type ReadReceipt struct {
+	UserID     string    `json:"user_id"`
+	LastReadAt time.Time `json:"last_read_at"`
+}
+
 func VoiceNoteDownloadURL(workspaceID, voiceNoteID string) string {
 	if workspaceID == "" || voiceNoteID == "" {
 		return ""

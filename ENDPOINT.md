@@ -1,6 +1,6 @@
 # ENDPOINT.md — Coora Backend API & Realtime Handoff
 
-Versi: **v0.4 (Security Remediated + Attachments, Google Forms/Notes, & Taskbar Web Push)** · Tanggal: 2026-11-26 · Base Path: `/api/v1` · Production Host: `https://20-205-4-142.sslip.io`
+Versi: **v0.4.1 (Chat Read Receipts + Username Confirm + Security Remediated)** · Tanggal: 2026-11-27 · Base Path: `/api/v1` · Production Host: `https://20-205-4-142.sslip.io`
 
 Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutter Web) beserta salinannya di `0xMinomus/coora-knowledge` (`Memori/backend/ENDPOINT.md`), sementara spesifikasi OpenAPI mesin ada di [api/openapi.yaml](api/openapi.yaml). Seluruh timestamp memakai format **ISO 8601 UTC**.
 
@@ -131,6 +131,8 @@ Priority valid: `low`, `medium`, `high`.
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/workspaces/:workspaceId/messages` | `?channel=general&limit=50&before=<RFC3339>` | Pagination mundur berdasarkan `created_at` (`message_type`: `"text" \| "voice_note" \| "image" \| "document" \| "audio"`, lengkap dengan `audio_url` / `attachment_url`, `attachment_name`, `attachment_mime_type`, `attachment_size_bytes`) |
 | `POST` | `/api/v1/workspaces/:workspaceId/messages` | JSON `{"channel":"general","message_type":"text"\|"voice_note"\|"image"\|"document"\|"audio","content":"...","voice_note_id":"...","attachment_id":"...","reply_to_id":null}` **atau** `multipart/form-data` (`file`/`audio`/`image`/`document`, `channel`, `content`, `reply_to_id`) | Mendukung pesan teks, voice note, foto (`image`), dokumen (`document`), dan audio (`audio`). Broadcast WS `chat.message_created` + Web Push |
+| `POST` | `/api/v1/workspaces/:workspaceId/messages/read` | `{"message_id":"<uuid>"}` | Tandai posisi baca chat secara monoton (`GREATEST(last_read_at, message.created_at)`); `404` bila pesan bukan milik workspace ini. Memancarkan WS `receipt.updated` (hanya bila nilai maju) & membalas `{user_id, last_read_at}` |
+| `GET` | `/api/v1/workspaces/:workspaceId/messages/reads` | — | Daftar `{user_id, last_read_at}` anggota workspace yang sudah memiliki posisi baca (`403` jika bukan anggota) |
 | `POST` | `/api/v1/workspaces/:workspaceId/attachments` | `multipart/form-data`: field `file`/`attachment`/`image`/`document`/`audio` | Upload lampiran maks **10 MiB** (PNG/JPEG/GIF/WebP, PDF/DOCX/XLSX/PPTX/DOC/XLS/PPT/ZIP/TXT/CSV/MD/JSON, WebM/OGG/MP4/M4A/MP3/WAV/AAC/FLAC; diverifikasi magic bytes). Balas `201`: `{id, kind, file_name, file_url, mime_type, size_bytes}` |
 | `POST` | `/api/v1/workspaces/:workspaceId/messages/attachment` | `multipart/form-data`: `file` + opsional `channel`, `content`, `reply_to_id` | Upload & langsung kirim pesan attachment (`image`/`document`/`audio`) dalam 1 request |
 | `GET` | `/api/v1/workspaces/:workspaceId/attachments/:attachmentId` | Bearer header, `?ticket=<ws_ticket>`, atau `?token=<jwt>` | Stream/download lampiran (`Accept-Ranges: bytes` / `inline` untuk foto, audio, & PDF) |
@@ -204,7 +206,7 @@ Priority valid: `low`, `medium`, `high`.
 }
 ```
 - **Event Awal & Presence**: Saat terhubung, client langsung menerima `ws.connected` berisi `online_user_ids`; setiap user masuk/keluar memancarkan `presence.updated`. Endpoint REST `GET /api/v1/workspaces/:workspaceId/ws/online` juga tersedia.
-- **Jenis Event**: `ws.connected`, `presence.updated`, `typing.updated`, `task.created`, `task.updated`, `task.deleted`, `task.checkin_created`, `task.checkin_updated`, `chat.message_created`, `chat.message_updated`, `chat.message_deleted`, `schedule.created`, `schedule.updated`, `schedule.deleted`, `schedule.availability_created`, `voice.participant_joined`, `voice.participant_left`, `voice.session_ended`, `google.file_linked`, `google.file_unlinked`, `notification.created`.
+- **Jenis Event**: `ws.connected`, `presence.updated`, `typing.updated`, `receipt.updated`, `task.created`, `task.updated`, `task.deleted`, `task.checkin_created`, `task.checkin_updated`, `chat.message_created`, `chat.message_updated`, `chat.message_deleted`, `schedule.created`, `schedule.updated`, `schedule.deleted`, `schedule.availability_created`, `voice.participant_joined`, `voice.participant_left`, `voice.session_ended`, `google.file_linked`, `google.file_unlinked`, `notification.created`.
 - **Event Client → Server (`typing.update` & Keepalive)**:
   - Keepalive: kirim string `"ping"` (atau `{"type":"ping"}`) dan menerima `{"type":"pong","timestamp":...}`.
   - Indikator mengetik/merekam: kirim `{"type":"typing.update","payload":{"state":"typing"|"recording"|"idle","channel"?: "general"}}` → server memvalidasi & meneruskan sebagai `typing.updated` (`actor_id` & `payload.user_id` terverifikasi koneksi) ke workspace (dithrottle 1 detik untuk detak berulang `typing`/`recording`). Saat reconnect, frontend wajib fetch ulang REST state terkini (`tasks`, `messages`, `schedules`).

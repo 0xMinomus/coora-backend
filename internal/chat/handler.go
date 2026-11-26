@@ -36,6 +36,8 @@ func (h *Handler) SetMessageHook(fn func(ctx context.Context, msg Message)) {
 
 func (h *Handler) RegisterRoutes(wsGroup *gin.RouterGroup) {
 	wsGroup.GET("/messages", h.listMessages)
+	wsGroup.GET("/messages/reads", h.listReads)
+	wsGroup.POST("/messages/read", h.markRead)
 	wsGroup.POST("/messages", h.createMessage)
 	wsGroup.POST("/messages/voice-note", h.createVoiceNoteMessage)
 	wsGroup.POST("/messages/attachment", h.createAttachmentMessage)
@@ -74,6 +76,47 @@ func (h *Handler) listMessages(c *gin.Context) {
 		return
 	}
 	httputil.JSON(c, http.StatusOK, list)
+}
+
+func (h *Handler) listReads(c *gin.Context) {
+	receipts, err := h.repo.ListReadReceipts(c.Request.Context(), c.Param("workspaceId"))
+	if err != nil {
+		httputil.InternalError(c, "failed to list read receipts")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, receipts)
+}
+
+func (h *Handler) markRead(c *gin.Context) {
+	var req struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
+		return
+	}
+	if !httputil.RequireUUID(c, req.MessageID, "message_id") {
+		return
+	}
+	wsID := c.Param("workspaceId")
+	userID := auth.UserID(c)
+	receipt, advanced, err := h.repo.MarkReadUpTo(c.Request.Context(), wsID, userID, req.MessageID)
+	if err != nil {
+		if errors.Is(err, ErrMessageNotFound) {
+			httputil.NotFound(c, "not_found", "message not found in this workspace")
+			return
+		}
+		httputil.InternalError(c, "failed to update read receipt")
+		return
+	}
+	if advanced && h.broadcaster != nil {
+		// Keep event name outside the chat.* prefix so legacy clients do not reload all messages.
+		h.broadcaster.Broadcast(wsID, "receipt.updated", userID, gin.H{
+			"user_id":      receipt.UserID,
+			"last_read_at": receipt.LastReadAt,
+		})
+	}
+	httputil.JSON(c, http.StatusOK, receipt)
 }
 
 func (h *Handler) createMessage(c *gin.Context) {

@@ -267,6 +267,9 @@ func (r *GormRepository) RemoveMember(ctx context.Context, workspaceID, targetUs
 		if err := tx.Exec(`DELETE FROM schedule_availabilities WHERE workspace_id = ? AND user_id = ?`, workspaceID, targetUserID).Error; err != nil {
 			return err
 		}
+		if err := tx.Exec(`DELETE FROM chat_reads WHERE workspace_id = ? AND user_id = ?`, workspaceID, targetUserID).Error; err != nil {
+			return err
+		}
 		return tx.Exec(`UPDATE tasks SET assignee_id = NULL WHERE workspace_id = ? AND assignee_id = ?`, workspaceID, targetUserID).Error
 	})
 }

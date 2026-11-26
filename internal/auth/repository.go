@@ -389,6 +389,7 @@ func (r *GormRepository) DeleteAccount(ctx context.Context, id string) error {
 			{"DELETE FROM google_login_codes WHERE user_id = ?", []any{id}},
 			{"UPDATE invitations SET revoked_at = NOW() WHERE created_by = ? AND revoked_at IS NULL", []any{id}},
 			{"UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL", []any{id}},
+			{"DELETE FROM chat_reads WHERE user_id = ?", []any{id}},
 			{"UPDATE tasks SET assignee_id = NULL WHERE assignee_id = ?", []any{id}},
 		}
 		for _, q := range cleanupQueries {

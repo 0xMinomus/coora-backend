@@ -24,12 +24,14 @@ type memChatRepo struct {
 	msgs        []Message
 	notes       map[string]VoiceNoteAudio
 	attachments map[string]AttachmentData
+	reads       map[string]ReadReceipt
 }
 
 func newMemChatRepo() *memChatRepo {
 	return &memChatRepo{
 		notes:       make(map[string]VoiceNoteAudio),
 		attachments: make(map[string]AttachmentData),
+		reads:       make(map[string]ReadReceipt),
 	}
 }
 
@@ -240,6 +242,43 @@ func (m *memChatRepo) GetAttachment(_ context.Context, workspaceID, attachmentID
 		return AttachmentData{}, ErrAttachmentNotFound
 	}
 	return att, nil
+}
+
+func (m *memChatRepo) MarkReadUpTo(_ context.Context, workspaceID, userID, messageID string) (ReadReceipt, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var msg *Message
+	for i := range m.msgs {
+		if m.msgs[i].WorkspaceID == workspaceID && m.msgs[i].ID == messageID {
+			msg = &m.msgs[i]
+			break
+		}
+	}
+	if msg == nil {
+		return ReadReceipt{}, false, ErrMessageNotFound
+	}
+	key := workspaceID + ":" + userID
+	cur, ok := m.reads[key]
+	targetAt := msg.CreatedAt.UTC()
+	if !ok || targetAt.After(cur.LastReadAt) {
+		rec := ReadReceipt{UserID: userID, LastReadAt: targetAt}
+		m.reads[key] = rec
+		return rec, true, nil
+	}
+	return cur, false, nil
+}
+
+func (m *memChatRepo) ListReadReceipts(_ context.Context, workspaceID string) ([]ReadReceipt, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prefix := workspaceID + ":"
+	out := make([]ReadReceipt, 0)
+	for k, rec := range m.reads {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
 }
 
 func newAudioMultipart(t *testing.T, fieldName, fileName, contentType string, data []byte, fields map[string]string) (*bytes.Buffer, string) {
@@ -598,5 +637,132 @@ func TestOversizedInlineJSONReturnsPayloadTooLargeHint(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "multipart/form-data") {
 		t.Fatalf("expected 413 multipart hint for oversized inline JSON, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+type broadcastEvent struct {
+	workspaceID string
+	eventType   string
+	actorID     string
+	payload     any
+}
+
+type stubBroadcaster struct {
+	mu     sync.Mutex
+	events []broadcastEvent
+}
+
+func (s *stubBroadcaster) Broadcast(workspaceID, eventType, actorID string, payload any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, broadcastEvent{
+		workspaceID: workspaceID,
+		eventType:   eventType,
+		actorID:     actorID,
+		payload:     payload,
+	})
+}
+
+func TestChatReadReceiptsMonotonicIsolationAndBroadcast(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newMemChatRepo()
+	hub := &stubBroadcaster{}
+	h := NewHandler(repo, hub)
+
+	ws1 := uuid.NewString()
+	ws2 := uuid.NewString()
+	user1 := uuid.NewString()
+	user2 := uuid.NewString()
+	actor := user1
+
+	r := gin.New()
+	wsGroup := r.Group("/api/v1/workspaces/:workspaceId", func(c *gin.Context) {
+		c.Set(auth.ContextUserIDKey, actor)
+		c.Next()
+	})
+	h.RegisterRoutes(wsGroup)
+
+	t1 := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 27, 1, 5, 0, 0, time.UTC)
+	msgOld := Message{ID: uuid.NewString(), WorkspaceID: ws1, Channel: "general", SenderID: user2, Content: "first", CreatedAt: t1}
+	msgNew := Message{ID: uuid.NewString(), WorkspaceID: ws1, Channel: "general", SenderID: user2, Content: "second", CreatedAt: t2}
+	msgOtherWS := Message{ID: uuid.NewString(), WorkspaceID: ws2, Channel: "general", SenderID: user2, Content: "other", CreatedAt: t2}
+	repo.msgs = append(repo.msgs, msgOld, msgNew, msgOtherWS)
+
+	// 1. Initial read advance on newer message -> 200 and broadcasts "receipt.updated" (not chat.*)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+ws1+"/messages/read", strings.NewReader(`{"message_id":"`+msgNew.ID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 marking read, got %d: %s", w.Code, w.Body.String())
+	}
+	var readResp struct {
+		Data ReadReceipt `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &readResp); err != nil {
+		t.Fatalf("unmarshal read response: %v", err)
+	}
+	if readResp.Data.UserID != user1 || !readResp.Data.LastReadAt.Equal(t2) {
+		t.Fatalf("unexpected read receipt: %+v", readResp.Data)
+	}
+	if len(hub.events) != 1 || hub.events[0].eventType != "receipt.updated" || hub.events[0].workspaceID != ws1 || hub.events[0].actorID != user1 {
+		t.Fatalf("expected 1 receipt.updated broadcast, got %+v", hub.events)
+	}
+	if strings.HasPrefix(hub.events[0].eventType, "chat.") {
+		t.Fatalf("event type must not share chat.* prefix: %q", hub.events[0].eventType)
+	}
+
+	// 2. Marking an older message must NOT move last_read_at backward or emit another broadcast
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+ws1+"/messages/read", strings.NewReader(`{"message_id":"`+msgOld.ID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for older message read, got %d: %s", w.Code, w.Body.String())
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &readResp)
+	if !readResp.Data.LastReadAt.Equal(t2) {
+		t.Fatalf("expected monotonic last_read_at %v, got %v", t2, readResp.Data.LastReadAt)
+	}
+	if len(hub.events) != 1 {
+		t.Fatalf("expected no duplicate broadcast when last_read_at did not advance, got %d events", len(hub.events))
+	}
+
+	// 3. Cross-workspace message_id -> 404 without mutating state or broadcasting
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+ws1+"/messages/read", strings.NewReader(`{"message_id":"`+msgOtherWS.ID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-workspace message_id, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(hub.events) != 1 {
+		t.Fatalf("expected no broadcast on 404, got %d events", len(hub.events))
+	}
+
+	// 4. Invalid UUID -> 400
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+ws1+"/messages/read", strings.NewReader(`{"message_id":"not-a-uuid"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid message_id, got %d", w.Code)
+	}
+
+	// 5. GET /messages/reads returns workspace-scoped receipts
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+ws1+"/messages/reads", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing reads, got %d: %s", w.Code, w.Body.String())
+	}
+	var listResp struct {
+		Data []ReadReceipt `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list reads: %v", err)
+	}
+	if len(listResp.Data) != 1 || listResp.Data[0].UserID != user1 || !listResp.Data[0].LastReadAt.Equal(t2) {
+		t.Fatalf("unexpected reads list: %+v", listResp.Data)
 	}
 }

@@ -21,6 +21,9 @@ type Repository interface {
 
 	CreateAttachment(ctx context.Context, workspaceID, uploaderID, kind, fileName, mimeType string, data []byte) (Attachment, error)
 	GetAttachment(ctx context.Context, workspaceID, attachmentID string) (AttachmentData, error)
+
+	MarkReadUpTo(ctx context.Context, workspaceID, userID, messageID string) (ReadReceipt, bool, error)
+	ListReadReceipts(ctx context.Context, workspaceID string) ([]ReadReceipt, error)
 }
 
 type messageRow struct {
@@ -437,6 +440,87 @@ func (r *GormRepository) getWithSender(ctx context.Context, workspaceID, message
 	}
 	hydrateMessage(&m)
 	return m, nil
+}
+
+func (r *GormRepository) MarkReadUpTo(ctx context.Context, workspaceID, userID, messageID string) (ReadReceipt, bool, error) {
+	var receipt ReadReceipt
+	var advanced bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var msgCreatedAt time.Time
+		msgRes := tx.Raw(
+			`SELECT created_at FROM messages WHERE workspace_id = ? AND id = ? LIMIT 1`,
+			workspaceID, messageID,
+		).Scan(&msgCreatedAt)
+		if msgRes.Error != nil {
+			return msgRes.Error
+		}
+		if msgRes.RowsAffected == 0 {
+			return ErrMessageNotFound
+		}
+		targetAt := msgCreatedAt.UTC()
+
+		var insertedAt time.Time
+		insRes := tx.Raw(
+			`INSERT INTO chat_reads (workspace_id, user_id, last_read_at, updated_at)
+			 VALUES (?, ?, ?, NOW())
+			 ON CONFLICT (workspace_id, user_id) DO NOTHING
+			 RETURNING last_read_at`,
+			workspaceID, userID, targetAt,
+		).Scan(&insertedAt)
+		if insRes.Error != nil {
+			return insRes.Error
+		}
+		if insRes.RowsAffected > 0 {
+			receipt = ReadReceipt{UserID: userID, LastReadAt: insertedAt.UTC()}
+			advanced = true
+			return nil
+		}
+
+		var existingAt time.Time
+		lockRes := tx.Raw(
+			`SELECT last_read_at FROM chat_reads WHERE workspace_id = ? AND user_id = ? FOR UPDATE`,
+			workspaceID, userID,
+		).Scan(&existingAt)
+		if lockRes.Error != nil {
+			return lockRes.Error
+		}
+		if targetAt.After(existingAt.UTC()) {
+			if err := tx.Exec(
+				`UPDATE chat_reads SET last_read_at = ?, updated_at = NOW() WHERE workspace_id = ? AND user_id = ?`,
+				targetAt, workspaceID, userID,
+			).Error; err != nil {
+				return err
+			}
+			receipt = ReadReceipt{UserID: userID, LastReadAt: targetAt}
+			advanced = true
+			return nil
+		}
+
+		receipt = ReadReceipt{UserID: userID, LastReadAt: existingAt.UTC()}
+		return nil
+	})
+	return receipt, advanced, err
+}
+
+func (r *GormRepository) ListReadReceipts(ctx context.Context, workspaceID string) ([]ReadReceipt, error) {
+	var rows []ReadReceipt
+	err := r.db.WithContext(ctx).
+		Table("chat_reads AS cr").
+		Select("cr.user_id, cr.last_read_at").
+		Joins("JOIN workspace_members wm ON wm.workspace_id = cr.workspace_id AND wm.user_id = cr.user_id").
+		Where("cr.workspace_id = ?", workspaceID).
+		Order("cr.last_read_at DESC, cr.user_id ASC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []ReadReceipt{}
+	}
+	for i := range rows {
+		rows[i].LastReadAt = rows[i].LastReadAt.UTC()
+	}
+	return rows, nil
 }
 
 func hydrateMessage(m *Message) {

@@ -328,16 +328,43 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		}
 	}
 
-	// 8. Chat CRUD on Supabase PostgreSQL
+	// 8. Chat CRUD & Read Receipts on Supabase PostgreSQL
 	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages", auth2.Data.AccessToken, map[string]string{
 		"channel": "general", "content": "Working on schema",
 	})
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create message failed: %d %s", w.Code, w.Body.String())
 	}
+	var msgResp struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &msgResp)
+	if msgResp.Data.ID == "" {
+		t.Fatalf("expected created message id in %s", w.Body.String())
+	}
 	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/messages?channel=general", auth1.Data.AccessToken, nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Working on schema") {
 		t.Fatalf("list messages failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Mark read monotonically, reject non-workspace message_id (404), and list reads
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages/read", auth1.Data.AccessToken, map[string]string{
+		"message_id": msgResp.Data.ID,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), auth1.Data.User.ID) {
+		t.Fatalf("mark chat read failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodPost, "/api/v1/workspaces/"+wsID+"/messages/read", auth1.Data.AccessToken, map[string]string{
+		"message_id": "00000000-0000-4000-8000-000000000999",
+	})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown message_id, got %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/messages/reads", auth1.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), auth1.Data.User.ID) {
+		t.Fatalf("list chat reads failed: %d %s", w.Code, w.Body.String())
 	}
 
 	// 9. Shared Schedule + Automated Deadline Notifications + Idempotency
