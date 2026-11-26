@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +20,8 @@ type Repository interface {
 	UpsertGoogleUser(ctx context.Context, googleSub, email, displayName, avatarURL string) (User, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id string) (User, error)
-	UpdateProfile(ctx context.Context, id string, displayName, avatarURL *string) (User, error)
+	UpdateProfile(ctx context.Context, id string, displayName, avatarURL, username *string) (User, error)
+	IsUsernameAvailable(ctx context.Context, excludeUserID, username string) (bool, error)
 	DeleteAccount(ctx context.Context, id string) error
 
 	SaveRefreshToken(ctx context.Context, userID, tokenHash, familyID string, expiresAt, familyExpiresAt time.Time) error
@@ -35,16 +37,18 @@ type Repository interface {
 }
 
 type userRow struct {
-	ID           string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
-	Email        string     `gorm:"column:email;uniqueIndex"`
-	PasswordHash string     `gorm:"column:password_hash"`
-	GoogleSub    *string    `gorm:"column:google_sub"`
-	AuthProvider string     `gorm:"column:auth_provider"`
-	DisplayName  string     `gorm:"column:display_name"`
-	AvatarURL    string     `gorm:"column:avatar_url"`
-	DeletedAt    *time.Time `gorm:"column:deleted_at"`
-	CreatedAt    time.Time  `gorm:"column:created_at"`
-	UpdatedAt    time.Time  `gorm:"column:updated_at"`
+	ID                string     `gorm:"column:id;type:uuid;default:gen_random_uuid();primaryKey"`
+	Email             string     `gorm:"column:email;uniqueIndex"`
+	PasswordHash      string     `gorm:"column:password_hash"`
+	GoogleSub         *string    `gorm:"column:google_sub"`
+	AuthProvider      string     `gorm:"column:auth_provider"`
+	Username          *string    `gorm:"column:username"`
+	UsernameChangedAt *time.Time `gorm:"column:username_changed_at"`
+	DisplayName       string     `gorm:"column:display_name"`
+	AvatarURL         string     `gorm:"column:avatar_url"`
+	DeletedAt         *time.Time `gorm:"column:deleted_at"`
+	CreatedAt         time.Time  `gorm:"column:created_at"`
+	UpdatedAt         time.Time  `gorm:"column:updated_at"`
 }
 
 func (userRow) TableName() string { return "users" }
@@ -54,17 +58,23 @@ func (r userRow) toDomain() User {
 	if provider == "" {
 		provider = "google"
 	}
+	uname := ""
+	if r.Username != nil {
+		uname = *r.Username
+	}
 	return User{
-		ID:           r.ID,
-		Email:        r.Email,
-		PasswordHash: r.PasswordHash,
-		GoogleSub:    r.GoogleSub,
-		AuthProvider: provider,
-		DisplayName:  r.DisplayName,
-		AvatarURL:    r.AvatarURL,
-		DeletedAt:    r.DeletedAt,
-		CreatedAt:    r.CreatedAt,
-		UpdatedAt:    r.UpdatedAt,
+		ID:                r.ID,
+		Email:             r.Email,
+		PasswordHash:      r.PasswordHash,
+		GoogleSub:         r.GoogleSub,
+		AuthProvider:      provider,
+		Username:          uname,
+		UsernameChangedAt: r.UsernameChangedAt,
+		DisplayName:       r.DisplayName,
+		AvatarURL:         r.AvatarURL,
+		DeletedAt:         r.DeletedAt,
+		CreatedAt:         r.CreatedAt,
+		UpdatedAt:         r.UpdatedAt,
 	}
 }
 
@@ -112,14 +122,66 @@ func NewGormRepository(db *gorm.DB) *GormRepository {
 	return &GormRepository{db: db}
 }
 
-func (r *GormRepository) CreateUser(ctx context.Context, email, passwordHash, displayName string) (User, error) {
-	row := userRow{
-		Email:        strings.ToLower(strings.TrimSpace(email)),
-		PasswordHash: passwordHash,
-		AuthProvider: "local",
-		DisplayName:  strings.TrimSpace(displayName),
+func (r *GormRepository) pickUniqueUsernameTx(tx *gorm.DB, email, excludeID string) (string, error) {
+	base := baseUsernameFromEmail(email)
+	candidate := base
+	for i := 1; i <= 50; i++ {
+		if i > 1 {
+			suffix := "_" + strconv.Itoa(i)
+			prefixMax := 20 - len(suffix)
+			if prefixMax < 1 {
+				prefixMax = 1
+			}
+			prefix := base
+			if len(prefix) > prefixMax {
+				prefix = prefix[:prefixMax]
+			}
+			candidate = prefix + suffix
+		}
+		var count int64
+		q := tx.Model(&userRow{}).Where("LOWER(username) = LOWER(?) AND deleted_at IS NULL", candidate)
+		if excludeID != "" {
+			q = q.Where("id <> ?", excludeID)
+		}
+		if err := q.Count(&count).Error; err != nil {
+			return "", err
+		}
+		if count == 0 {
+			return candidate, nil
+		}
 	}
-	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+	buf := make([]byte, 3)
+	_, _ = rand.Read(buf)
+	suffix := "_" + strings.ToLower(strings.TrimRight(base64.RawURLEncoding.EncodeToString(buf), "="))
+	suffix = strings.NewReplacer("-", "", "_", "_").Replace(suffix)
+	if len(suffix) > 6 {
+		suffix = suffix[:6]
+	}
+	prefix := base
+	if len(prefix) > 20-len(suffix) {
+		prefix = prefix[:20-len(suffix)]
+	}
+	return prefix + suffix, nil
+}
+
+func (r *GormRepository) CreateUser(ctx context.Context, email, passwordHash, displayName string) (User, error) {
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	var row userRow
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		uname, err := r.pickUniqueUsernameTx(tx, normEmail, "")
+		if err != nil {
+			return err
+		}
+		row = userRow{
+			Email:        normEmail,
+			PasswordHash: passwordHash,
+			AuthProvider: "local",
+			Username:     &uname,
+			DisplayName:  strings.TrimSpace(displayName),
+		}
+		return tx.Create(&row).Error
+	})
+	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return User{}, ErrEmailTaken
@@ -175,6 +237,13 @@ func (r *GormRepository) UpsertGoogleUser(ctx context.Context, googleSub, email,
 			if avatarURL != "" && existing.AvatarURL == "" {
 				updates["avatar_url"] = avatarURL
 			}
+			if existing.Username == nil || strings.TrimSpace(*existing.Username) == "" {
+				if uname, uErr := r.pickUniqueUsernameTx(tx, normEmail, existing.ID); uErr == nil {
+					updates["username"] = uname
+				} else {
+					return uErr
+				}
+			}
 			if err := tx.Model(&userRow{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
 				return err
 			}
@@ -193,18 +262,26 @@ func (r *GormRepository) UpsertGoogleUser(ctx context.Context, googleSub, email,
 	}
 
 	sub := googleSub
-	row := userRow{
-		Email:        normEmail,
-		PasswordHash: "",
-		GoogleSub:    &sub,
-		AuthProvider: "google",
-		DisplayName:  name,
-		AvatarURL:    avatarURL,
-	}
-	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+	var created userRow
+	if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		uname, uErr := r.pickUniqueUsernameTx(tx, normEmail, "")
+		if uErr != nil {
+			return uErr
+		}
+		created = userRow{
+			Email:        normEmail,
+			PasswordHash: "",
+			GoogleSub:    &sub,
+			AuthProvider: "google",
+			Username:     &uname,
+			DisplayName:  name,
+			AvatarURL:    avatarURL,
+		}
+		return tx.Create(&created).Error
+	}); err != nil {
 		return User{}, err
 	}
-	return row.toDomain(), nil
+	return created.toDomain(), nil
 }
 
 func (r *GormRepository) GetUserByEmail(ctx context.Context, email string) (User, error) {
@@ -233,29 +310,84 @@ func (r *GormRepository) GetUserByID(ctx context.Context, id string) (User, erro
 	return row.toDomain(), nil
 }
 
-func (r *GormRepository) UpdateProfile(ctx context.Context, id string, displayName, avatarURL *string) (User, error) {
-	updates := map[string]any{
-		"updated_at": gorm.Expr("NOW()"),
+func (r *GormRepository) IsUsernameAvailable(ctx context.Context, excludeUserID, username string) (bool, error) {
+	var count int64
+	q := r.db.WithContext(ctx).Model(&userRow{}).Where("LOWER(username) = LOWER(?) AND deleted_at IS NULL", username)
+	if excludeUserID != "" {
+		q = q.Where("id <> ?", excludeUserID)
 	}
-	if displayName != nil {
-		if trimmed := strings.TrimSpace(*displayName); trimmed != "" {
-			updates["display_name"] = trimmed
-		}
+	if err := q.Count(&count).Error; err != nil {
+		return false, err
 	}
-	if avatarURL != nil {
-		updates["avatar_url"] = strings.TrimSpace(*avatarURL)
-	}
+	return count == 0, nil
+}
+
+func (r *GormRepository) UpdateProfile(ctx context.Context, id string, displayName, avatarURL, username *string) (User, error) {
 	var updated userRow
-	res := r.db.WithContext(ctx).
-		Model(&updated).
-		Clauses(clause.Returning{}).
-		Where("id = ? AND deleted_at IS NULL", id).
-		Updates(updates)
-	if res.Error != nil {
-		return User{}, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return User{}, ErrUserNotFound
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current userRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND deleted_at IS NULL", id).
+			First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserNotFound
+			}
+			return err
+		}
+
+		updates := map[string]any{
+			"updated_at": gorm.Expr("NOW()"),
+		}
+		if displayName != nil {
+			if trimmed := strings.TrimSpace(*displayName); trimmed != "" {
+				updates["display_name"] = trimmed
+			}
+		}
+		if avatarURL != nil {
+			updates["avatar_url"] = strings.TrimSpace(*avatarURL)
+		}
+		if username != nil {
+			cleanUser := strings.ToLower(strings.TrimSpace(*username))
+			currentUser := ""
+			if current.Username != nil {
+				currentUser = strings.ToLower(strings.TrimSpace(*current.Username))
+			}
+			if cleanUser != currentUser {
+				var count int64
+				if err := tx.Model(&userRow{}).
+					Where("LOWER(username) = LOWER(?) AND id <> ? AND deleted_at IS NULL", cleanUser, id).
+					Count(&count).Error; err != nil {
+					return err
+				}
+				if count > 0 {
+					return ErrUsernameTaken
+				}
+				updates["username"] = cleanUser
+				updates["username_changed_at"] = gorm.Expr("NOW()")
+			}
+		}
+
+		res := tx.Model(&updated).
+			Clauses(clause.Returning{}).
+			Where("id = ? AND deleted_at IS NULL", id).
+			Updates(updates)
+		if res.Error != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(res.Error, &pgErr) && pgErr.Code == "23505" {
+				return ErrUsernameTaken
+			}
+			if errors.Is(res.Error, gorm.ErrDuplicatedKey) {
+				return ErrUsernameTaken
+			}
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrUserNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return User{}, err
 	}
 	return updated.toDomain(), nil
 }
@@ -334,14 +466,16 @@ func (r *GormRepository) DeleteAccount(ctx context.Context, id string) error {
 		return tx.Model(&userRow{}).
 			Where("id = ?", id).
 			Updates(map[string]any{
-				"deleted_at":    gorm.Expr("NOW()"),
-				"email":         "deleted-" + id + "@deleted.coora.invalid",
-				"google_sub":    nil,
-				"password_hash": "",
-				"auth_provider": "deleted",
-				"display_name":  "Akun Dihapus",
-				"avatar_url":    "",
-				"updated_at":    gorm.Expr("NOW()"),
+				"deleted_at":          gorm.Expr("NOW()"),
+				"email":               "deleted-" + id + "@deleted.coora.invalid",
+				"google_sub":          nil,
+				"username":            nil,
+				"username_changed_at": nil,
+				"password_hash":       "",
+				"auth_provider":       "deleted",
+				"display_name":        "Akun Dihapus",
+				"avatar_url":          "",
+				"updated_at":          gorm.Expr("NOW()"),
 			}).Error
 	})
 }

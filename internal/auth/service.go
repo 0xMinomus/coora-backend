@@ -116,7 +116,7 @@ func (s *Service) Me(ctx context.Context, userID string) (User, error) {
 	return s.repo.GetUserByID(ctx, userID)
 }
 
-func (s *Service) UpdateProfile(ctx context.Context, userID string, displayName, avatarURL *string) (User, error) {
+func (s *Service) UpdateProfile(ctx context.Context, userID string, displayName, avatarURL, username *string) (User, error) {
 	var cleanName *string
 	if displayName != nil {
 		trimmed := strings.TrimSpace(*displayName)
@@ -133,7 +133,24 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, displayName,
 		}
 		cleanAvatar = &trimmed
 	}
-	return s.repo.UpdateProfile(ctx, userID, cleanName, cleanAvatar)
+	var cleanUsername *string
+	if username != nil {
+		norm, err := NormalizeUsername(*username)
+		if err != nil {
+			return User{}, fmt.Errorf("%w: %s", ErrValidation, err.Error())
+		}
+		cleanUsername = &norm
+	}
+	return s.repo.UpdateProfile(ctx, userID, cleanName, cleanAvatar, cleanUsername)
+}
+
+func (s *Service) CheckUsernameAvailability(ctx context.Context, userID, rawUsername string) (string, bool, error) {
+	norm, err := NormalizeUsername(rawUsername)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	ok, err := s.repo.IsUsernameAvailable(ctx, userID, norm)
+	return norm, ok, err
 }
 
 // DeleteAccount verifies explicit confirmation email matching the user's account and soft-deletes + anonymizes it.

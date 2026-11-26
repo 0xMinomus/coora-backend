@@ -27,6 +27,7 @@ type Member struct {
 	WorkspaceID string    `json:"workspace_id"`
 	UserID      string    `json:"user_id"`
 	Email       string    `json:"email"`
+	Username    string    `json:"username"`
 	DisplayName string    `json:"display_name"`
 	AvatarURL   string    `json:"avatar_url"`
 	Role        string    `json:"role"`

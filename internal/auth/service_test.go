@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -55,6 +56,32 @@ func newMemAuthRepo() *memAuthRepo {
 	}
 }
 
+func (m *memAuthRepo) pickUniqueUsernameLocked(email, excludeID string) string {
+	base := baseUsernameFromEmail(email)
+	candidate := base
+	for i := 1; i <= 50; i++ {
+		if i > 1 {
+			suffix := fmt.Sprintf("_%d", i)
+			prefix := base
+			if len(prefix) > 20-len(suffix) {
+				prefix = prefix[:20-len(suffix)]
+			}
+			candidate = prefix + suffix
+		}
+		taken := false
+		for id, u := range m.users {
+			if u.DeletedAt == nil && id != excludeID && strings.EqualFold(u.Username, candidate) {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			return candidate
+		}
+	}
+	return base
+}
+
 func (m *memAuthRepo) CreateUser(_ context.Context, email, passwordHash, displayName string) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -62,11 +89,13 @@ func (m *memAuthRepo) CreateUser(_ context.Context, email, passwordHash, display
 		return User{}, ErrEmailTaken
 	}
 	now := time.Now().UTC()
+	id := uuid.NewString()
 	u := User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		PasswordHash: passwordHash,
 		AuthProvider: "local",
+		Username:     m.pickUniqueUsernameLocked(email, id),
 		DisplayName:  displayName,
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -90,6 +119,9 @@ func (m *memAuthRepo) UpsertGoogleUser(_ context.Context, googleSub, email, disp
 		u.GoogleSub = &sub
 		u.AuthProvider = "google"
 		u.PasswordHash = ""
+		if u.Username == "" {
+			u.Username = m.pickUniqueUsernameLocked(email, id)
+		}
 		m.users[id] = u
 		m.bySub[googleSub] = id
 		if wasNoSub {
@@ -105,11 +137,13 @@ func (m *memAuthRepo) UpsertGoogleUser(_ context.Context, googleSub, email, disp
 	}
 	now := time.Now().UTC()
 	sub := googleSub
+	id := uuid.NewString()
 	u := User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		GoogleSub:    &sub,
 		AuthProvider: "google",
+		Username:     m.pickUniqueUsernameLocked(email, id),
 		DisplayName:  displayName,
 		AvatarURL:    avatarURL,
 		CreatedAt:    now,
@@ -145,7 +179,18 @@ func (m *memAuthRepo) GetUserByID(_ context.Context, id string) (User, error) {
 	return u, nil
 }
 
-func (m *memAuthRepo) UpdateProfile(_ context.Context, id string, displayName, avatarURL *string) (User, error) {
+func (m *memAuthRepo) IsUsernameAvailable(_ context.Context, excludeUserID, username string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for uid, u := range m.users {
+		if u.DeletedAt == nil && uid != excludeUserID && strings.EqualFold(u.Username, username) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (m *memAuthRepo) UpdateProfile(_ context.Context, id string, displayName, avatarURL, username *string) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.users[id]
@@ -157,6 +202,19 @@ func (m *memAuthRepo) UpdateProfile(_ context.Context, id string, displayName, a
 	}
 	if avatarURL != nil {
 		u.AvatarURL = strings.TrimSpace(*avatarURL)
+	}
+	if username != nil {
+		cleanUser := strings.ToLower(strings.TrimSpace(*username))
+		if !strings.EqualFold(cleanUser, u.Username) {
+			for otherID, other := range m.users {
+				if other.DeletedAt == nil && otherID != id && strings.EqualFold(other.Username, cleanUser) {
+					return User{}, ErrUsernameTaken
+				}
+			}
+			now := time.Now().UTC()
+			u.Username = cleanUser
+			u.UsernameChangedAt = &now
+		}
 	}
 	u.UpdatedAt = time.Now().UTC()
 	m.users[id] = u
@@ -181,6 +239,8 @@ func (m *memAuthRepo) DeleteAccount(_ context.Context, id string) error {
 	u.DeletedAt = &now
 	u.Email = "deleted-" + id + "@deleted.coora.invalid"
 	u.GoogleSub = nil
+	u.Username = ""
+	u.UsernameChangedAt = nil
 	u.PasswordHash = ""
 	u.AuthProvider = "deleted"
 	u.DisplayName = "Akun Dihapus"
@@ -874,5 +934,87 @@ func TestSecurityRegressionAuthHardening(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on existing JWT immediately after account deletion, got %d", w.Code)
+	}
+}
+
+func TestUsernamePersistenceValidationUniquenessAndAvailability(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newMemAuthRepo()
+	tm := NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	svc := NewService(repo, tm)
+	h := NewHandler(svc)
+
+	r := gin.New()
+	api := r.Group("/api/v1")
+	h.RegisterRoutes(api, RequireAuth(tm))
+
+	u1, err := repo.UpsertGoogleUser(context.Background(), "sub-u1", "budi@gmail.com", "Budi", "")
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser u1: %v", err)
+	}
+	u2, err := repo.UpsertGoogleUser(context.Background(), "sub-u2", "budi@yahoo.com", "Budi Dua", "")
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser u2: %v", err)
+	}
+	if u1.Username != "budi" || u2.Username == "" || u2.Username == u1.Username {
+		t.Fatalf("expected unique auto-seeded usernames, got u1=%q u2=%q", u1.Username, u2.Username)
+	}
+
+	tok1, _, _ := tm.IssueAccessToken(u1)
+	tok2, _, _ := tm.IssueAccessToken(u2)
+
+	// Invalid username format -> 400
+	for _, bad := range []string{"ab", "invalid user!", "thisusernameiswaytoolongforlimit"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString(`{"username":"`+bad+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok1)
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for bad username %q, got %d: %s", bad, w.Code, w.Body.String())
+		}
+	}
+
+	// Update username with @ prefix & uppercase -> normalized, persisted, username_changed_at set
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString(`{"username":"@Budi.Dev_99"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok1)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating username, got %d: %s", w.Code, w.Body.String())
+	}
+	var upd struct {
+		Data User `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &upd)
+	if upd.Data.Username != "budi.dev_99" || upd.Data.UsernameChangedAt == nil || upd.Data.DisplayName != "Budi" {
+		t.Fatalf("unexpected updated user: %+v", upd.Data)
+	}
+
+	// Another user attempting same username -> 409 username_taken
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/me", bytes.NewBufferString(`{"username":"budi.dev_99"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok2)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "username_taken") {
+		t.Fatalf("expected 409 username_taken for u2, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Check availability endpoint
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/username/check?username=@Budi.Dev_99", nil)
+	req.Header.Set("Authorization", "Bearer "+tok2)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"available":false`) {
+		t.Fatalf("expected available=false for u2, got %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/username/check?username=fresh_handle", nil)
+	req.Header.Set("Authorization", "Bearer "+tok2)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"available":true`) {
+		t.Fatalf("expected available=true for fresh_handle, got %d: %s", w.Code, w.Body.String())
 	}
 }

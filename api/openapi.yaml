@@ -260,9 +260,10 @@ paths:
     patch:
       tags: [Auth]
       security: [{ BearerAuth: [] }]
-      summary: Update current user display name or avatar URL
+      summary: Update current user display name, avatar URL, or unique username
       responses:
         '200': { description: Updated user }
+        '409': { description: Username already taken (username_taken) }
     delete:
       tags: [Auth]
       security: [{ BearerAuth: [] }]
@@ -271,6 +272,16 @@ paths:
         '200': { description: Account deleted }
         '400': { description: Missing or mismatched confirm_email }
         '409': { description: Sole owner of multi-member workspace must transfer ownership or delete workspace first }
+  /api/v1/auth/username/check:
+    get:
+      tags: [Auth]
+      security: [{ BearerAuth: [] }]
+      summary: Check whether a normalized username is valid and available
+      parameters:
+        - { in: query, name: username, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Availability status }
+        '400': { description: Invalid username format }
   /api/v1/home:
     get:
       tags: [Home]

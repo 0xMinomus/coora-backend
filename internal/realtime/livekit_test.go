@@ -373,3 +373,64 @@ func TestHubConcurrentBroadcastUnregisterNoPanic(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestWebSocketTypingUpdateRelay(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	hub := NewHub()
+	tm := auth.NewTokenManager("test-secret-key-32bytes-minimum!", 15*time.Minute, 24*time.Hour)
+	tok1, _, _ := tm.IssueAccessToken(auth.User{ID: "user-1", Email: "u1@example.com"})
+	tok2, _, _ := tm.IssueAccessToken(auth.User{ID: "user-2", Email: "u2@example.com"})
+	members := stubMembers{"ws-typ:user-1": true, "ws-typ:user-2": true}
+	h := NewHandler(hub, tm, members, NewLiveKitSigner("", "", ""), newMemVoiceRepo())
+
+	r := gin.New()
+	h.RegisterWSRoute(r.Group("/api/v1"))
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	baseWS := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/workspaces/ws-typ/ws?token="
+	c1, err := websocket.Dial(baseWS+tok1, "", "http://localhost")
+	if err != nil {
+		t.Fatalf("dial u1: %v", err)
+	}
+	defer c1.Close()
+	c2, err := websocket.Dial(baseWS+tok2, "", "http://localhost")
+	if err != nil {
+		t.Fatalf("dial u2: %v", err)
+	}
+	defer c2.Close()
+
+	// Drain initial ws.connected / presence.updated frames on c2.
+	_ = c2.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	for i := 0; i < 4; i++ {
+		var tmp string
+		if err := websocket.Message.Receive(c2, &tmp); err != nil {
+			break
+		}
+	}
+	_ = c2.SetReadDeadline(time.Time{})
+
+	// Invalid typing state is ignored; valid typing & recording states relay as typing.updated with server user-1 identity.
+	_ = websocket.Message.Send(c1, `{"type":"typing.update","payload":{"state":"bogus","actor_id":"spoofed"}}`)
+	_ = websocket.Message.Send(c1, `{"type":"typing.update","payload":{"state":"typing","actor_id":"spoofed"}}`)
+
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var raw string
+	if err := websocket.Message.Receive(c2, &raw); err != nil {
+		t.Fatalf("receive typing.updated: %v", err)
+	}
+	var ev struct {
+		Type    string `json:"type"`
+		ActorID string `json:"actor_id"`
+		Payload struct {
+			UserID string `json:"user_id"`
+			State  string `json:"state"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatalf("unmarshal event: %v raw=%s", err, raw)
+	}
+	if ev.Type != "typing.updated" || ev.ActorID != "user-1" || ev.Payload.UserID != "user-1" || ev.Payload.State != "typing" {
+		t.Fatalf("unexpected typing event: %+v raw=%s", ev, raw)
+	}
+}

@@ -167,10 +167,23 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &auth2)
 
-	// 3. /me + Refresh rotation
+	// 3. /me + username update/collision + Refresh rotation
 	w = doReq(http.MethodGet, "/api/v1/auth/me", auth1.Data.AccessToken, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("/me failed: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"`) {
+		t.Fatalf("/me failed or missing username: %d %s", w.Code, w.Body.String())
+	}
+	customU1 := "smoke_" + tag
+	w = doReq(http.MethodPatch, "/api/v1/auth/me", auth1.Data.AccessToken, map[string]string{
+		"username": customU1,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"`+customU1+`"`) {
+		t.Fatalf("PATCH /me username failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodPatch, "/api/v1/auth/me", auth2.Data.AccessToken, map[string]string{
+		"username": customU1,
+	})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "username_taken") {
+		t.Fatalf("expected 409 username_taken on live DB, got %d %s", w.Code, w.Body.String())
 	}
 	w = doReq(http.MethodPost, "/api/v1/auth/refresh", "", map[string]string{
 		"refresh_token": auth1.Data.RefreshToken,
@@ -221,6 +234,10 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	})
 	if w.Code != http.StatusOK {
 		t.Fatalf("accept invite failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/members", auth2.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"`+customU1+`"`) {
+		t.Fatalf("members list missing custom username %q: %d %s", customU1, w.Code, w.Body.String())
 	}
 
 	// Invite preview after accept (F-09)

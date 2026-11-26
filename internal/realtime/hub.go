@@ -3,8 +3,10 @@ package realtime
 import (
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/net/websocket"
@@ -26,12 +28,15 @@ type Broadcaster interface {
 }
 
 type client struct {
-	workspaceID string
-	userID      string
-	conn        *websocket.Conn
-	send        chan []byte
-	sendMu      sync.Mutex
-	closed      bool
+	workspaceID     string
+	userID          string
+	conn            *websocket.Conn
+	send            chan []byte
+	sendMu          sync.Mutex
+	closed          bool
+	typingMu        sync.Mutex
+	lastTypingState string
+	lastTypingAt    time.Time
 }
 
 func (c *client) trySend(data []byte) {
@@ -254,7 +259,7 @@ func (h *Hub) ServeClient(c *client) {
 		}
 	}()
 
-	// Read loop handles client pings or disconnects.
+	// Read loop handles client pings, typing/recording indicators, or disconnects.
 	for {
 		var incoming string
 		if err := websocket.Message.Receive(c.conn, &incoming); err != nil {
@@ -266,7 +271,66 @@ func (h *Hub) ServeClient(c *client) {
 				"timestamp": time.Now().UTC(),
 			})
 			c.trySend(pong)
+			continue
 		}
+		h.handleIncomingFrame(c, incoming)
 	}
 	<-done
+}
+
+type incomingWSMessage struct {
+	Type    string `json:"type"`
+	Payload struct {
+		State   string `json:"state"`
+		Channel string `json:"channel"`
+	} `json:"payload"`
+}
+
+func (h *Hub) handleIncomingFrame(c *client, raw string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return
+	}
+	var msg incomingWSMessage
+	if err := json.Unmarshal([]byte(trimmed), &msg); err != nil {
+		return
+	}
+	switch msg.Type {
+	case "ping":
+		pong, _ := json.Marshal(map[string]any{
+			"type":      "pong",
+			"timestamp": time.Now().UTC(),
+		})
+		c.trySend(pong)
+	case "typing.update":
+		state := strings.ToLower(strings.TrimSpace(msg.Payload.State))
+		if state != "typing" && state != "recording" && state != "idle" {
+			return
+		}
+		channel := strings.TrimSpace(msg.Payload.Channel)
+		if utf8.RuneCountInString(channel) > 64 {
+			channel = ""
+		}
+
+		now := time.Now()
+		c.typingMu.Lock()
+		throttled := state != "idle" && c.lastTypingState == state && now.Sub(c.lastTypingAt) < time.Second
+		if !throttled {
+			c.lastTypingState = state
+			c.lastTypingAt = now
+		}
+		c.typingMu.Unlock()
+		if throttled {
+			return
+		}
+
+		payload := map[string]any{
+			"user_id": c.userID,
+			"state":   state,
+		}
+		if channel != "" {
+			payload["channel"] = channel
+		}
+		h.Broadcast(c.workspaceID, "typing.updated", c.userID, payload)
+	}
 }

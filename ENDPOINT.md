@@ -64,8 +64,9 @@ Dua alur Google Sign-In tersedia:
 | `POST` | `/api/v1/auth/ws-ticket` | Bearer | — | `{"ticket":"...","expires_in":30}` *(tiket sekali pakai 30 detik untuk WS & streaming media)* |
 | `POST` | `/api/v1/auth/refresh` | Publik | `{"refresh_token"}` (atomik single-use + replay family revocation) | `{access_token, refresh_token, token_type, expires_at, user}` |
 | `POST` | `/api/v1/auth/logout` | Publik | `{"refresh_token"}` | `{"logged_out": true}` |
-| `GET` | `/api/v1/auth/me` | Bearer | — | `User` object |
-| `PATCH` | `/api/v1/auth/me` | Bearer | Field parsial opsional: `{"display_name"?, "avatar_url"?}` | `User` object *(mengirim salah satu field tidak menimpa field lain)* |
+| `GET` | `/api/v1/auth/me` | Bearer | — | `User` object (termasuk `username` unik & `username_changed_at`) |
+| `PATCH` | `/api/v1/auth/me` | Bearer | Field parsial opsional: `{"display_name"?, "avatar_url"?, "username"?}` | `User` object (`username`: `[a-z0-9._]{3,20}`, tolak `409 username_taken` bila terpakai; tidak menimpa field yang tidak dikirim) |
+| `GET` | `/api/v1/auth/username/check` | Bearer | `?username=<candidate>` | `{"username":"...","available":bool}` |
 | `DELETE` | `/api/v1/auth/me` | Bearer | `{"confirm_email"}` *(atau `{"email"}` wajib cocok email akun)* | `{"deleted": true}` *(soft-delete + wipe PII; tolak `409 sole_owner` bila satu-satunya owner workspace beranggota >1)* |
 | `POST` | `/api/v1/auth/register` | Publik *(Nonaktif)* | `{"email","password","display_name"}` | `403 auth_method_disabled` bila `ALLOW_PASSWORD_AUTH=false` |
 | `POST` | `/api/v1/auth/login` | Publik *(Nonaktif)* | `{"email","password"}` | `403 auth_method_disabled` bila `ALLOW_PASSWORD_AUTH=false` |
@@ -98,7 +99,7 @@ Semua endpoint `/workspaces/:workspaceId/...` otomatis memvalidasi bahwa user ad
 | `GET` | `/api/v1/workspaces/:workspaceId` | Member | — | `Workspace` |
 | `PATCH` | `/api/v1/workspaces/:workspaceId` | Owner | Field parsial opsional: `{"name"?,"description"?}` | `Workspace` *(mempertahankan field yang tidak dikirim + mengembalikan `my_role`)* |
 | `DELETE` | `/api/v1/workspaces/:workspaceId` | Owner | — | `{"deleted": true}` |
-| `GET` | `/api/v1/workspaces/:workspaceId/members` | Member | — | `Member[]` |
+| `GET` | `/api/v1/workspaces/:workspaceId/members` | Member | — | `Member[]` (lengkap dengan `username`, `display_name`, `avatar_url`, `role`) |
 | `PATCH` | `/api/v1/workspaces/:workspaceId/members/:userId` | Owner | `{"role": "owner" \| "member"}` | `{"updated": true}` *(tolak `409 last_owner` bila menurunkan owner terakhir)* |
 | `DELETE` | `/api/v1/workspaces/:workspaceId/members/:userId` | Owner / Self | — | `{"removed": true}` |
 | `GET` | `/api/v1/workspaces/:workspaceId/invitations` | Owner | — | `Invitation[]` |
@@ -203,8 +204,10 @@ Priority valid: `low`, `medium`, `high`.
 }
 ```
 - **Event Awal & Presence**: Saat terhubung, client langsung menerima `ws.connected` berisi `online_user_ids`; setiap user masuk/keluar memancarkan `presence.updated`. Endpoint REST `GET /api/v1/workspaces/:workspaceId/ws/online` juga tersedia.
-- **Jenis Event**: `ws.connected`, `presence.updated`, `task.created`, `task.updated`, `task.deleted`, `task.checkin_created`, `task.checkin_updated`, `chat.message_created`, `chat.message_updated`, `chat.message_deleted`, `schedule.created`, `schedule.updated`, `schedule.deleted`, `schedule.availability_created`, `voice.participant_joined`, `voice.participant_left`, `voice.session_ended`, `google.file_linked`, `google.file_unlinked`, `notification.created`.
-- **Keepalive / Reconnect**: Client dapat mengirim string `"ping"` dan menerima `{"type":"pong","timestamp":...}`. Saat reconnect, frontend wajib fetch ulang REST state terkini (`tasks`, `messages`, `schedules`).
+- **Jenis Event**: `ws.connected`, `presence.updated`, `typing.updated`, `task.created`, `task.updated`, `task.deleted`, `task.checkin_created`, `task.checkin_updated`, `chat.message_created`, `chat.message_updated`, `chat.message_deleted`, `schedule.created`, `schedule.updated`, `schedule.deleted`, `schedule.availability_created`, `voice.participant_joined`, `voice.participant_left`, `voice.session_ended`, `google.file_linked`, `google.file_unlinked`, `notification.created`.
+- **Event Client → Server (`typing.update` & Keepalive)**:
+  - Keepalive: kirim string `"ping"` (atau `{"type":"ping"}`) dan menerima `{"type":"pong","timestamp":...}`.
+  - Indikator mengetik/merekam: kirim `{"type":"typing.update","payload":{"state":"typing"|"recording"|"idle","channel"?: "general"}}` → server memvalidasi & meneruskan sebagai `typing.updated` (`actor_id` & `payload.user_id` terverifikasi koneksi) ke workspace (dithrottle 1 detik untuk detak berulang `typing`/`recording`). Saat reconnect, frontend wajib fetch ulang REST state terkini (`tasks`, `messages`, `schedules`).
 
 ### B. LiveKit Voice Rooms
 | Method | Path | Keterangan |

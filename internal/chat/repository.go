@@ -88,7 +88,7 @@ func (r *GormRepository) List(ctx context.Context, workspaceID, channel string, 
 	}
 	q := r.db.WithContext(ctx).
 		Table("messages AS m").
-		Select("m.id, m.workspace_id, m.channel, m.sender_id, u.display_name AS sender_name, m.message_type, m.content, m.voice_note_id, m.audio_mime_type, m.audio_duration_ms, m.attachment_id, m.attachment_name, m.attachment_mime_type, m.attachment_size_bytes, m.reply_to_id, m.created_at, m.edited_at").
+		Select("m.id, m.workspace_id, m.channel, m.sender_id, u.display_name AS sender_name, COALESCE(u.username, '') AS sender_username, m.message_type, m.content, m.voice_note_id, m.audio_mime_type, m.audio_duration_ms, m.attachment_id, m.attachment_name, m.attachment_mime_type, m.attachment_size_bytes, m.reply_to_id, m.created_at, m.edited_at").
 		Joins("JOIN users u ON u.id = m.sender_id").
 		Where("m.workspace_id = ? AND m.channel = ?", workspaceID, channel)
 	if before != nil {
@@ -427,7 +427,7 @@ func (r *GormRepository) getWithSender(ctx context.Context, workspaceID, message
 	var m Message
 	err := r.db.WithContext(ctx).
 		Table("messages AS m").
-		Select("m.id, m.workspace_id, m.channel, m.sender_id, u.display_name AS sender_name, m.message_type, m.content, m.voice_note_id, m.audio_mime_type, m.audio_duration_ms, m.attachment_id, m.attachment_name, m.attachment_mime_type, m.attachment_size_bytes, m.reply_to_id, m.created_at, m.edited_at").
+		Select("m.id, m.workspace_id, m.channel, m.sender_id, u.display_name AS sender_name, COALESCE(u.username, '') AS sender_username, m.message_type, m.content, m.voice_note_id, m.audio_mime_type, m.audio_duration_ms, m.attachment_id, m.attachment_name, m.attachment_mime_type, m.attachment_size_bytes, m.reply_to_id, m.created_at, m.edited_at").
 		Joins("JOIN users u ON u.id = m.sender_id").
 		Where("m.workspace_id = ? AND m.id = ?", workspaceID, messageID).
 		Limit(1).

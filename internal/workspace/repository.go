@@ -200,7 +200,7 @@ func (r *GormRepository) ListMembers(ctx context.Context, workspaceID string) ([
 	out := []Member{}
 	err := r.db.WithContext(ctx).
 		Table("workspace_members AS wm").
-		Select("wm.workspace_id, wm.user_id, u.email, u.display_name, u.avatar_url, wm.role, wm.joined_at").
+		Select("wm.workspace_id, wm.user_id, u.email, COALESCE(u.username, '') AS username, u.display_name, u.avatar_url, wm.role, wm.joined_at").
 		Joins("JOIN users u ON u.id = wm.user_id").
 		Where("wm.workspace_id = ?", workspaceID).
 		Order("wm.joined_at ASC").

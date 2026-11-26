@@ -41,6 +41,7 @@ type Message struct {
 	Channel             string     `json:"channel"`
 	SenderID            string     `json:"sender_id"`
 	SenderName          string     `json:"sender_name,omitempty"`
+	SenderUsername      string     `json:"sender_username,omitempty"`
 	MessageType         string     `json:"message_type"`
 	Content             string     `json:"content"`
 	VoiceNoteID         *string    `json:"voice_note_id,omitempty"`

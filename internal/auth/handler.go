@@ -47,6 +47,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, authMW gin.HandlerFunc) {
 	protected.GET("/me", h.me)
 	protected.PATCH("/me", h.updateMe)
 	protected.DELETE("/me", h.deleteMe)
+	protected.GET("/username/check", h.checkUsername)
 	protected.POST("/ws-ticket", h.issueWSTicket)
 }
 
@@ -273,20 +274,23 @@ func (h *Handler) updateMe(c *gin.Context) {
 	var req struct {
 		DisplayName *string `json:"display_name"`
 		AvatarURL   *string `json:"avatar_url"`
+		Username    *string `json:"username"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httputil.BadRequest(c, "validation_error", "invalid JSON payload")
 		return
 	}
-	if req.DisplayName == nil && req.AvatarURL == nil {
-		httputil.BadRequest(c, "validation_error", "display_name or avatar_url is required")
+	if req.DisplayName == nil && req.AvatarURL == nil && req.Username == nil {
+		httputil.BadRequest(c, "validation_error", "display_name, avatar_url, or username is required")
 		return
 	}
-	u, err := h.svc.UpdateProfile(c.Request.Context(), UserID(c), req.DisplayName, req.AvatarURL)
+	u, err := h.svc.UpdateProfile(c.Request.Context(), UserID(c), req.DisplayName, req.AvatarURL, req.Username)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrUserNotFound):
 			httputil.NotFound(c, "not_found", "user not found")
+		case errors.Is(err, ErrUsernameTaken):
+			httputil.Conflict(c, "username_taken", err.Error())
 		case errors.Is(err, ErrValidation):
 			httputil.BadRequest(c, "validation_error", err.Error())
 		default:
@@ -295,6 +299,22 @@ func (h *Handler) updateMe(c *gin.Context) {
 		return
 	}
 	httputil.JSON(c, http.StatusOK, u)
+}
+
+func (h *Handler) checkUsername(c *gin.Context) {
+	norm, available, err := h.svc.CheckUsernameAvailability(c.Request.Context(), UserID(c), c.Query("username"))
+	if err != nil {
+		if errors.Is(err, ErrValidation) {
+			httputil.BadRequest(c, "validation_error", err.Error())
+			return
+		}
+		httputil.InternalError(c, "failed to check username availability")
+		return
+	}
+	httputil.JSON(c, http.StatusOK, gin.H{
+		"username":  norm,
+		"available": available,
+	})
 }
 
 func (h *Handler) issueWSTicket(c *gin.Context) {
