@@ -3,75 +3,65 @@
 ## File ini dilindungi oleh aturan tim
 
 Jangan mengedit, menghapus, mengganti nama, menimpa, atau melemahkan file ini
-tanpa **izin eksplisit Andika / 0xMinomus**.
+tanpa **izin eksplisit Andika / 0xMinomus** (atau penanggung jawab backend yang berwenang saat pembaruan resmi diizinkan).
 Jangan membuat AGENTS.override.md atau instruksi lain untuk menghindari aturan ini.
-Jika perubahan diperlukan, jelaskan alasannya dan minta izin; jangan lakukan dulu.
-Ini tidak membatasi perubahan rutin kode atau Markdown memori yang sudah diizinkan.
+Jika perubahan diperlukan di luar instruksi langsung pengguna, jelaskan alasannya dan minta izin terlebih dahulu.
+Ini tidak membatasi perubahan rutin kode atau dokumentasi di area yang sudah diizinkan.
 
-## Satu vault bersama — wajib baca
+## Batas Akses Repository (Wajib Dipatuhi)
 
-Dari root repo ini, vault utama berada di ../coora-knowledge/.
-Sebelum pekerjaan, fetch/sinkronkan knowledge dengan aman dan baca:
+1. **Repo yang boleh diubah**:
+   - Kode, migrasi SQL, unit/smoke test, biner build, dan dokumentasi native di **`coora-backend`**.
+   - Folder **`Memori/backend/`** di vault **`coora-knowledge`** (`../docs/coora-knowledge/Memori/backend/` atau `../coora-knowledge/Memori/backend/` sesuai layout checkout lokal).
+2. **Repo & file yang DILARANG diedit / dibaca**:
+   - **Jangan pernah membaca atau mengedit repo `coora-frontend` (`../frontend/` atau `../coora-frontend/`)** — acuan integrasi frontend cukup dibaca dari `coora-knowledge` (`PRD.md`, `TRD.md`, `Memori/frontend/`).
+   - **Jangan pernah mengedit dokumen root `coora-knowledge`** (`PRD.md`, `TRD.md`, `Coora - Memori Proyek.md`, `Coora - Protokol Memori Bersama.md`, indeks pusat, dsb.) maupun `Memori/frontend/`, `Memori/pm/`, atau `Memori/qa/`.
 
-1. ../coora-knowledge/AGENTS.md
-2. ../coora-knowledge/Coora - Memori Proyek.md
-3. ../coora-knowledge/Coora - Sumber Acuan.md
-4. ../coora-knowledge/PRD.md dan TRD.md
-5. ../coora-knowledge/Coora - Roadmap Semifinal dan Final.md
-6. ../coora-knowledge/Coora - Protokol Memori Bersama.md
-7. ../coora-knowledge/Coora - Indeks Memori.md dan catatan sesi baru kedua area.
+## Satu vault bersama — wajib baca & sinkronkan
 
-Bila path berbeda, gunakan checkout/worktree knowledge yang dinyatakan pada tugas.
-Pastikan AI punya akses baca/tulis yang sesuai. Jika vault tidak tersedia,
-laporkan keterbatasan dan siapkan akses; jangan mengarang keputusan produk.
-Di cloud, checkout repo knowledge terpisah; file ini tidak menarik GitHub secara otomatis.
-Jangan memelihara salinan PRD/TRD editable di repo ini.
+Dari root repo ini, vault berada di `../coora-knowledge/` (pada workspace `Coora`: `../../docs/coora-knowledge/`).
+Sebelum pekerjaan, `git fetch origin` / `pull --ff-only` vault dengan aman dan baca seperlunya:
 
-## Wajib update memori
+1. `AGENTS.md`, `Coora - Memori Proyek.md`, `Coora - Sumber Acuan.md`
+2. `PRD.md`, `TRD.md`, `Coora - Roadmap Semifinal dan Final.md`
+3. `Coora - Protokol Memori Bersama.md`
+4. `Memori/backend/` dan catatan terbaru di `Memori/frontend/` atau `Memori/pm/` untuk mengetahui kebutuhan lintas tim tanpa menyentuh kode frontend.
 
-Setelah perubahan bermakna, keputusan, hasil uji, bug atau handoff, buat/perbarui
-memori di repository knowledge. **Sangat boleh membuat file .md baru** yang menautkan
-PRD/TRD/topik lain melalui WikiLink, dengan tanggal, status, bukti dan commit/PR.
-Jangan hanya meninggalkan informasi penting dalam chat AI.
-Tulis fakta/hasil uji aktual; bedakan usulan, mock, eksperimen dan fitur terintegrasi.
-Bila tidak dapat push/merge memori, laporkan path/branch/PR dan status belum sinkron.
+Jangan memelihara salinan `PRD.md`/`TRD.md` yang dapat diedit di repo `coora-backend`.
+
+## Manajemen Dokumentasi & Memori Backend (`Memori/backend/`)
+
+- **Pusatkan dokumen utama backend di `Memori/backend/` juga**:
+  Setiap kali ada pembaruan bermakna pada `ENDPOINT.md`, `PROGRESS.md`, atau `README.md` di `coora-backend`, cerminkan/salin pembaruannya ke **`coora-knowledge/Memori/backend/`** (bukan hanya tersimpan di repo kode backend) sambil tetap menjalankan `python3 tools/check_vault.py` di `coora-knowledge` agar tidak ada WikiLink rusak (`[[...]]`).
+- **Kebijakan `HANDOFF.md` tunggal (anti mini-handoff)**:
+  - **Jangan membuat banyak file mini-handoff** terpisah di `Memori/backend/`.
+  - Jika fase integrasi sedang membutuhkan koordinasi frontend/deployment, simpan **hanya 1 universal `Memori/backend/HANDOFF.md`** (bukan disimpan sebagai `HANDOFF.md` terpisah di repo `coora-backend`) yang memuat kondisi/command VM & item yang **belum** diimplementasi frontend.
+  - Begitu fase integrasi selesai, **hapus `Memori/backend/HANDOFF.md`** dan perbarui `PROGRESS.md` serta `ENDPOINT.md` agar memori tetap bersih.
+- Catat hanya fakta dan hasil verifikasi aktual; bedakan implementasi live, test unit, dan ruang lingkup tertunda (`Final Day`).
 
 ## Publikasi langsung ke main (tanpa PR) — diperbarui 25 November 2026
 
-Berdasarkan izin Andika pada **25 November 2026**, **AI tidak perlu membuat Pull Request (PR)** untuk perubahan di `coora-backend` maupun catatan memori di `coora-knowledge`. Langsung commit dan push ke `main` setelah pemeriksaan lokal lulus.
+Berdasarkan izin Andika pada **25 November 2026**, **AI tidak perlu membuat Pull Request (PR)** untuk perubahan di `coora-backend` maupun pembaruan `Memori/backend/` di `coora-knowledge`. Langsung commit dan push ke `main` setelah pemeriksaan lokal lulus.
 
-- **Untuk kode di `coora-backend`:**
+- **Untuk kode & dokumen di `coora-backend`:**
   1. Tarik pembaruan terbaru terlebih dahulu (`git fetch origin && git pull --rebase origin main`).
-  2. Jalankan pemeriksaan relevan (`make check` / `go test ./...` atau verifikasi yang sesuai).
-  3. Stage berkas tugas sendiri (jangan menyertakan secret atau `.env`), commit deskriptif, lalu `git push origin main`.
-  4. Jika push ditolak karena ada commit baru di `origin/main`, lakukan `git pull --rebase origin main`, uji ulang bila perlu, lalu `git push origin main`.
-- **Untuk catatan memori di `coora-knowledge`:**
-  1. Gunakan worktree/branch unik `memory/backend/<id-unik>` bila memakai `tools/new_memory.py --area backend --title "Judul catatan"`.
-  2. Periksa `git diff` dan jalankan `tools/check_vault.py`.
-  3. `git fetch origin`, `git rebase origin/main`, validasi ulang bila isi berubah, lalu **langsung push ke `main`** (`git push origin HEAD:main`) tanpa membuat PR.
-  4. Verifikasi commit sudah tercantum di `origin/main` dan laporkan path catatan + commit SHA + status aktual.
+  2. Jalankan pemeriksaan relevan: `gofmt -s -w .`, `go vet ./...`, `go test -race -count=1 ./...` (serta `RUN_LIVE_DB_TEST=1` / smoke test HTTP bila menguji infrastruktur live).
+  3. Bila kode Go berubah dan deployment memakai biner Windows Azure VM, build ulang:
+     `GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/coora-api.exe ./cmd/api` *(note: `bin/` ter-gitignore; sampaikan ke operator untuk copy ke `C:\coora\coora-api.exe` VM dan restart `CooraAPI`)*.
+  4. Stage berkas tugas sendiri (jangan pernah commit `.env` atau secret), commit deskriptif, lalu `git push origin main`.
+- **Untuk dokumentasi/memori di `coora-knowledge` (`Memori/backend/`):**
+  1. Gunakan worktree bersih dari `origin/main` (mis. `git worktree add ../wt-backend-... -b memory/backend/<id-unik> origin/main`).
+  2. Perbarui file di `Memori/backend/` sesuai kebutuhan, lalu wajib jalankan `python3 tools/check_vault.py`.
+  3. `git fetch origin && git rebase origin/main`, validasi ulang bila berubah, lalu **langsung push ke `main`** (`git push origin HEAD:main`), hapus worktree sementara, dan fast-forward checkout lokal `main`.
+  4. Laporkan commit SHA dan path file yang diverifikasi di `origin/main`.
 
-PRD/TRD, scope lintas domain, `AGENTS.md` dan dokumen inti tidak boleh diubah sepihak tanpa koordinasi/izin Andika.
-Tetap dilarang: force-push (`--force`), menghapus branch `main`, reset/stash pekerjaan orang lain, atau menyelesaikan konflik makna dengan overwrite.
-Jika akses/network/konflik menghalangi, simpan kemajuan, laporkan kendala serta langkah selanjutnya; jangan mengarang sukses.
-`tools/auto_sync.py` tetap hanya mengambil pembaruan; AI lain harus selalu menarik/membaca ulang `origin/main` terbaru.
+Tetap dilarang: force-push (`--force`), menghapus branch `main`, reset/stash pekerjaan orang lain, atau menyelesaikan konflik dengan overwrite.
 
-## Hindari tabrakan frontend/backend
+## Arsitektur, Keamanan & Invarian Produksi Saat Ini
 
-Di `coora-knowledge`, gunakan file catatan unik di `Memori/backend/` lewat `tools/new_memory.py --area backend --title "Judul catatan"` (dari worktree/branch `memory/backend/<id-unik>` sebelum `git push origin HEAD:main`). Jangan otomatis menulis ulang `Coora - Memori Proyek.md`, `PRD.md`, `TRD.md`, indeks pusat, atau catatan sesi agen lain tanpa koordinasi.
-Fetch dan `pull --rebase` sebelum push ke `main`; jangan force-push, reset perubahan orang lain, atau menyelesaikan konflik dengan overwrite.
-Nama unik mencegah bentrok path; konflik keputusan tetap harus dibahas.
-
-## Acuan produk dan batas kerja
-
-Stack: Flutter/Dart web, Go/Golang, Supabase PostgreSQL.
-Abstrak final pengguna di vault/references menjadi acuan, bukan draf historis.
-Tim lolos Semifinal menurut laporan pengguna. Kode produk belum dibuat oleh bootstrap.
-AI opsional Gemini, key backend, limit harian, persetujuan peserta,
-buffer audio sementara Coora dihapus setelah pemrosesan, review sebelum masuk Kanban.
-Sisakan 2–3 pekerjaan substantif Final Day menurut scope tim; kandidat pada roadmap
-belum menjadi keputusan final. Jangan menyelesaikannya diam-diam setelah ditahan tim.
-Bahasa vault/diskusi Indonesia; submission Inggris.
-Secret dan data pribadi tidak boleh masuk kode client, vault, log atau demo.
-PDF referensi tidak diubah tanpa instruksi pengguna.
-Jalankan pemeriksaan yang relevan setelah kode ada dan catat apa yang belum diuji.
+- **Stack**: Go `1.27+` (`gin-gonic/gin`), **Supabase PostgreSQL langsung via GORM** (`DATABASE_URL` pooler `DB_SIMPLE_PROTOCOL=true` + `DIRECT_URL` untuk migrasi `000001`–`000007`), **Supabase Data API (`PostgREST`) dinonaktifkan**, RLS aktif pada seluruh tabel publik (`000006` & `000007`).
+- **Host & Deploy Produksi**: Windows Azure VM (`https://20-205-4-142.sslip.io` di balik Caddy auto-HTTPS/WSS). Invarian wajib `.env` VM: `HOST=127.0.0.1`, `ALLOW_PASSWORD_AUTH=false`, `AUTO_MIGRATE=true`, `JWT_SECRET` `>= 32` byte, `TOKEN_ENCRYPTION_KEY` 32 byte, `LIVEKIT_*`, `GOOGLE_*`, `CRON_SECRET`.
+- **Auth & Realtime Security**: Google-only OAuth PKCE S256 (`/auth/google/start`), `POST /auth/ws-ticket` (30 detik sekali pakai), `POST /google/oauth/ticket` + `/google/oauth/start`, endpoint lama `/auth/google/url` & `/google/oauth/url` berstatus `410 Gone`, `DELETE /auth/me` wajib `confirm_email` + guard `409 sole_owner`, partial `*string` `PATCH /auth/me` & `PATCH /workspaces/:id`, Web Push (`internal/webpush`) memvalidasi endpoint `https://` publik + `DialContext` anti-DNS-rebinding + anti-hijack `409` + kuota 20/user, dan lampiran chat `multipart/form-data` maks `10 MiB` (`413` hint jika JSON inline > `64 KiB`).
+- **Batas Scope Final Day**:
+  - Fitur AI Gemini opsional & paket Final Day (`Final 1`–`Final 2`, review sebelum masuk Kanban, buffer audio sementara dihapus setelah proses) **belum** dikerjakan sampai diminta khusus untuk tahap Final Day.
+  - Bahasa vault/diskusi Indonesia; materi submission kompetisi berbahasa Inggris; catat AI provenance di `README.md` (`Handbook STACK 2026.pdf` jangan diubah).

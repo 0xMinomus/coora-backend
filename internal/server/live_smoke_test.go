@@ -112,8 +112,12 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 
 	if cfg.GoogleClientID != "" {
 		w = doReq(http.MethodGet, "/api/v1/auth/google/url", "", nil)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "accounts.google.com") {
-			t.Fatalf("google login url unexpected: %d %s", w.Code, w.Body.String())
+		if w.Code != http.StatusGone {
+			t.Fatalf("expected 410 for deprecated /auth/google/url, got %d %s", w.Code, w.Body.String())
+		}
+		w = doReq(http.MethodGet, "/api/v1/auth/google/start?redirect_to=https://coora.tech/auth/callback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256", "", nil)
+		if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "accounts.google.com") {
+			t.Fatalf("google login start unexpected: %d loc=%q body=%s", w.Code, w.Header().Get("Location"), w.Body.String())
 		}
 	}
 
@@ -281,15 +285,29 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 		}
 	}
 
-	// 7. Verify Google OAuth config/status/URL generation if configured in .env
+	// 7. Verify Google OAuth config/status/ticket+start generation if configured in .env
 	if cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "" {
 		w = doReq(http.MethodGet, "/api/v1/google/oauth/status", auth1.Data.AccessToken, nil)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"configured":true`) {
 			t.Fatalf("google oauth status unexpected: %d %s", w.Code, w.Body.String())
 		}
 		w = doReq(http.MethodGet, "/api/v1/google/oauth/url", auth1.Data.AccessToken, nil)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "accounts.google.com") {
-			t.Fatalf("google oauth url unexpected: %d %s", w.Code, w.Body.String())
+		if w.Code != http.StatusGone {
+			t.Fatalf("expected 410 for deprecated /google/oauth/url, got %d %s", w.Code, w.Body.String())
+		}
+		w = doReq(http.MethodPost, "/api/v1/google/oauth/ticket", auth1.Data.AccessToken, nil)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ticket":"`) {
+			t.Fatalf("google oauth ticket unexpected: %d %s", w.Code, w.Body.String())
+		}
+		var tickResp struct {
+			Data struct {
+				StartURL string `json:"start_url"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &tickResp)
+		w = doReq(http.MethodGet, tickResp.Data.StartURL, "", nil)
+		if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "accounts.google.com") {
+			t.Fatalf("google oauth start unexpected: %d loc=%q body=%s", w.Code, w.Header().Get("Location"), w.Body.String())
 		}
 	}
 
@@ -403,5 +421,13 @@ func TestLiveSupabaseSmoke(t *testing.T) {
 	w = doReq(http.MethodGet, "/api/v1/workspaces/"+wsID+"/ws/online", auth1.Data.AccessToken, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("ws/online failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodPost, "/api/v1/auth/ws-ticket", auth1.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ticket":"`) {
+		t.Fatalf("auth/ws-ticket failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(http.MethodGet, "/api/v1/notifications/push/vapid-public-key", auth1.Data.AccessToken, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"public_key":"`) {
+		t.Fatalf("notifications/push/vapid-public-key failed: %d %s", w.Code, w.Body.String())
 	}
 }

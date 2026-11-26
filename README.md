@@ -68,10 +68,10 @@ Lihat [.env.example](.env.example). Variabel sensitif (`DATABASE_URL`, `JWT_SECR
 
 - **Supported environment**: Linux/macOS/Windows dengan Go 1.27+ dan PostgreSQL 13+ / Supabase PostgreSQL (`DATABASE_URL` transaction pooler + `DIRECT_URL` session pooler untuk migrasi).
 - **Known limitations saat ini**:
-  - **Host Produksi Aktif**: Server Go (`cmd/api`) berjalan 24/7 di Windows Azure VM (`https://20-205-4-142.sslip.io`) di balik Caddy HTTPS/WSS sehingga REST + WebSocket aktif bersama; `Dockerfile` dan konfigurasi Vercel REST tetap tersedia sebagai opsi tambahan.
-  - Uji live browser untuk Google OAuth create-file, LiveKit voice join di production (memerlukan `LIVEKIT_API_SECRET` di VM), serta integrasi penuh dengan `coora-frontend` masih perlu dijalankan; koneksi live Supabase PostgreSQL (`RUN_LIVE_DB_TEST=1`) dan endpoint `/api/v1/health` + `/api/v1/auth/google/start` over HTTPS sudah terverifikasi lulus.
-  - Fitur AI Gemini & paket Final Day (`Final 1`–`Final 3`) sengaja belum diimplementasikan.
-  - **Detail integrasi frontend & kontrak mesin**: Lihat **`Memori/backend/HANDOFF.md`** di repository `0xMinomus/coora-knowledge`, [ENDPOINT.md](ENDPOINT.md), dan [api/openapi.yaml](api/openapi.yaml).
+  - **Host Produksi Aktif**: Server Go (`cmd/api`) berjalan 24/7 di Windows Azure VM (`https://20-205-4-142.sslip.io`, `HOST=127.0.0.1` di balik Caddy HTTPS/WSS) sehingga REST + WebSocket + LiveKit aktif bersama; `Dockerfile` dan konfigurasi Vercel REST tetap tersedia sebagai opsi tambahan.
+  - **Status Verifikasi**: Koneksi live Supabase PostgreSQL (`RUN_LIVE_DB_TEST=1` `TestLiveSupabaseSmoke`), endpoint HTTPS Azure VM (`/api/v1/health`, `/auth/login` `403`, `/auth/google/url` `410`, `/auth/google/start` `302`, `/internal/reminders/process` `200`), serta seluruh 12 package unit/race test (`go test -race -count=1 ./...`) sudah terverifikasi lulus.
+  - Fitur AI Gemini & paket Final Day (`Final 1`–`Final 2`) sengaja belum diimplementasikan (disiapkan untuk tahap Final Day).
+  - **Dokumentasi & Kontrak Mesin**: Lihat [ENDPOINT.md](ENDPOINT.md), [PROGRESS.md](PROGRESS.md), [api/openapi.yaml](api/openapi.yaml), dan salinan cerminnya di `0xMinomus/coora-knowledge` (`Memori/backend/`).
 - **Kebijakan privasi & penyimpanan saat ini**: Audio voice room bersifat stream WebRTC (LiveKit) dan **tidak pernah disimpan** ke PostgreSQL (`voice_participants` hanya menyimpan keikutsertaan aktif sementara); file Google Docs/Sheets/Slides tetap disimpan di Google Drive pengguna (`google_file_links` hanya menyimpan tautan/metadata); token OAuth di DB dienkripsi AES-256-GCM (`TOKEN_ENCRYPTION_KEY`).
 
 ## PDF acuan

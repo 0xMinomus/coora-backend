@@ -2,7 +2,7 @@
 
 Versi: **v0.4 (Security Remediated + Attachments, Google Forms/Notes, & Taskbar Web Push)** · Tanggal: 2026-11-26 · Base Path: `/api/v1` · Production Host: `https://20-205-4-142.sslip.io`
 
-Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutter Web). Panduan handoff lintas tim berada di `0xMinomus/coora-knowledge` (`Memori/backend/HANDOFF.md`) dan spesifikasi OpenAPI mesin ada di [api/openapi.yaml](api/openapi.yaml). Seluruh timestamp memakai format **ISO 8601 UTC**.
+Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutter Web) beserta salinannya di `0xMinomus/coora-knowledge` (`Memori/backend/ENDPOINT.md`), sementara spesifikasi OpenAPI mesin ada di [api/openapi.yaml](api/openapi.yaml). Seluruh timestamp memakai format **ISO 8601 UTC**.
 
 ---
 
