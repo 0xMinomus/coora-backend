@@ -398,7 +398,7 @@ func (r *GormRepository) DeleteAccount(ctx context.Context, id string) error {
 			}
 		}
 
-		// Soft-delete and scrub PII while keeping historical shared workspace attribution intact ("Akun Dihapus").
+		// Soft-delete and scrub PII while keeping historical shared workspace attribution intact ("Deleted Account").
 		return tx.Model(&userRow{}).
 			Where("id = ?", id).
 			Updates(map[string]any{
@@ -409,7 +409,7 @@ func (r *GormRepository) DeleteAccount(ctx context.Context, id string) error {
 				"username_changed_at": nil,
 				"password_hash":       "",
 				"auth_provider":       "deleted",
-				"display_name":        "Akun Dihapus",
+				"display_name":        "Deleted Account",
 				"avatar_url":          "",
 				"updated_at":          gorm.Expr("NOW()"),
 			}).Error

@@ -213,7 +213,7 @@ func (m *memAuthRepo) DeleteAccount(_ context.Context, id string) error {
 	u.UsernameChangedAt = nil
 	u.PasswordHash = ""
 	u.AuthProvider = "deleted"
-	u.DisplayName = "Akun Dihapus"
+	u.DisplayName = "Deleted Account"
 	u.AvatarURL = ""
 	m.users[id] = u
 	for k, rec := range m.tokens {
