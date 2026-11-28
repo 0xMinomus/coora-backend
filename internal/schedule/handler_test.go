@@ -216,7 +216,7 @@ func TestScheduleAndReminderHandlers(t *testing.T) {
 
 	// Plain text location remains allowed -> 201
 	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/schedules", bytes.NewBufferString(`{"title":"Offline Sync","location_or_link":"Ruang 302","starts_at":"2026-11-21T10:00:00Z","ends_at":"2026-11-21T11:00:00Z"}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/schedules", bytes.NewBufferString(`{"title":"Offline Sync","location_or_link":"Room 302","starts_at":"2026-11-21T10:00:00Z","ends_at":"2026-11-21T11:00:00Z"}`))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {

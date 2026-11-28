@@ -922,7 +922,7 @@ func TestUsernamePersistenceValidationUniquenessAndAvailability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertGoogleUser u1: %v", err)
 	}
-	u2, err := repo.UpsertGoogleUser(context.Background(), "sub-u2", "budi@yahoo.com", "Budi Dua", "")
+	u2, err := repo.UpsertGoogleUser(context.Background(), "sub-u2", "budi@yahoo.com", "Budi Two", "")
 	if err != nil {
 		t.Fatalf("UpsertGoogleUser u2: %v", err)
 	}
