@@ -7,7 +7,7 @@ info:
     All protected endpoints require `Authorization: Bearer <access_token>`.
     Voice audio streams via LiveKit WebRTC and is never persisted to PostgreSQL.
 servers:
-  - url: https://20-205-4-142.sslip.io
+  - url: https://api.coora.tech
     description: Live Azure VM stateful host (HTTPS + WSS via Caddy)
   - url: http://localhost:8080
     description: Local development

@@ -1,6 +1,6 @@
 # ENDPOINT.md — Coora Backend API & Realtime Handoff
 
-Versi: **v0.4.1 (Chat Read Receipts + Username Confirm + Security Remediated)** · Tanggal: 2026-11-27 · Base Path: `/api/v1` · Production Host: `https://20-205-4-142.sslip.io`
+Versi: **v0.4.1 (Chat Read Receipts + Username Confirm + Security Remediated)** · Tanggal: 2026-11-28 · Base Path: `/api/v1` · Production Host: `https://api.coora.tech`
 
 Dokumen ini menjadi pegangan integrasi untuk frontend (`coora-frontend` / Flutter Web) beserta salinannya di `0xMinomus/coora-knowledge` (`Memori/backend/ENDPOINT.md`), sementara spesifikasi OpenAPI mesin ada di [api/openapi.yaml](api/openapi.yaml). Seluruh timestamp memakai format **ISO 8601 UTC**.
 
@@ -190,10 +190,10 @@ Priority valid: `low`, `medium`, `high`.
 
 ## 8. Real-time: WebSocket & LiveKit Voice *(Live di Stateful Azure VM Host)*
 
-> **Catatan Infrastruktur**: Endpoint WebSocket (`wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws`) & LiveKit voice sudah berjalan di host stateful Azure VM (`coora-api.exe` + Caddy HTTPS/WSS) dengan [Dockerfile](Dockerfile) tetap tersedia bila pindah host.
+> **Catatan Infrastruktur**: Endpoint WebSocket (`wss://api.coora.tech/api/v1/workspaces/:workspaceId/ws`) & LiveKit voice sudah berjalan di host stateful Azure VM (`coora-api.exe` + Caddy HTTPS/WSS) dengan [Dockerfile](Dockerfile) tetap tersedia bila pindah host.
 
 ### A. WebSocket Workspace Events
-- **URL**: `wss://20-205-4-142.sslip.io/api/v1/workspaces/:workspaceId/ws?ticket=<ws_ticket>` (disarankan via `POST /api/v1/auth/ws-ticket`; `?token=<access_token>` atau `Authorization: Bearer <access_token>` juga didukung).
+- **URL**: `wss://api.coora.tech/api/v1/workspaces/:workspaceId/ws?ticket=<ws_ticket>` (disarankan via `POST /api/v1/auth/ws-ticket`; `?token=<access_token>` atau `Authorization: Bearer <access_token>` juga didukung).
 - **Format Event Server → Client**:
 ```json
 {
