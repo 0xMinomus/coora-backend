@@ -54,7 +54,7 @@
 
 ## About
 
-`coora-backend` is the server powering [Coora Student Space](https://www.coora.tech). It serves `81` REST and real-time operations across `61` API paths (`OpenAPI 0.4.1`), manages `24` normalized PostgreSQL tables across SQL migrations `000001` through `000009`, issues one-time WebSocket tickets, mints LiveKit room tokens, and handles encrypted Google Workspace `drive.file` tokens.
+`coora-backend` is the server powering [Coora Student Space](https://www.coora.tech). It serves `81` REST and real-time operations across `62` API paths (`OpenAPI 0.4.1`), manages `24` normalized PostgreSQL tables across SQL migrations `000001` through `000009`, issues one-time WebSocket tickets, mints LiveKit room tokens, and handles encrypted Google Workspace `drive.file` tokens.
 
 | Repository | Role | Live Endpoint |
 |---|---|---|
@@ -78,7 +78,7 @@ Coora was created for **STACK 2026** (Case 1: Smarter Campus and Learning), orga
 ### Scope boundary: Semifinal vs Final Day
 
 - **Built and Running at Semifinal:** Google-only OAuth sign-in, HS256 JWT + hashed refresh tokens, workspaces and invite links, paginated member lists, Kanban tasks with progress/blockers and check-ins, WebSocket real-time chat + multipart file/voice-note uploads, Calendar schedules + Availability `FR-19`, encrypted `drive.file` integration, LiveKit voice tokens, Web Push with SSRF guard, and self-service email-confirmed account deletion.
-- **Planned for Final Day (19 December 2026, Not Built Yet):**
+- **Planned for Final Day (16 December 2026, Not Built Yet):**
   1. Server-side Gemini audio-room summarization and task delegation (consent-gated temporary LiveKit audio buffer deleted after processing, 60 min/user/day free cap, ID/EN structured output).
   2. LiveKit camera toggle and screen/window/tab sharing permissions (no video recording).
   3. Persistence endpoints for Google Forms/Keep/Colab links plus workspace notepad and drawing canvas storage in PostgreSQL.
@@ -183,7 +183,7 @@ Running `cmd/api` in a stateful process keeps REST endpoints, WebSocket rooms, a
 
 ## Verification and Known Limitations
 
-- **All 12 Go packages verified:** `go vet ./...` and `go test -race -count=1 ./...` pass across every package (`auth`, `chat`, `checkin`, `config`, `db`, `google`, `home`, `httputil`, `notification`, `realtime`, `schedule`, `server`, `task`, `webpush`, `workspace`).
+- **All 12 tested Go packages verified (out of 19 total packages):** `go vet ./...` and `go test -race -count=1 ./...` pass across every tested package (`auth`, `chat`, `checkin`, `google`, `home`, `notification`, `realtime`, `schedule`, `server`, `task`, `webpush`, `workspace`).
 - **Live DB and HTTP checks verified:** `RUN_LIVE_DB_TEST=1 TestLiveSupabaseSmoke` passes against Supabase PostgreSQL, and live probes on `https://api.coora.tech` confirm `/api/v1/health` (`200`), `/auth/login` (`403`), `/auth/google/url` (`410`), `/auth/google/start` (`302`), and `/internal/reminders/process` auth guards.
 - **Voice storage caveat:** Voice audio streams are handled by LiveKit WebRTC and are not recorded to PostgreSQL (`voice_participants` tracks transient active presence only).
 - **Google Drive probe limitation:** `google_file_links` persists validated link metadata. Live server-side HTTP 404 verification of forged syntactically valid Drive IDs is not yet implemented on the backend.
@@ -194,7 +194,7 @@ Running `cmd/api` in a stateful process keeps REST endpoints, WebSocket rooms, a
 coora-backend/
 ├── api/
 │   ├── index.go             # Vercel Go serverless entrypoint (stateless REST)
-│   └── openapi.yaml         # OpenAPI 0.4.1 contract (81 operations, 61 paths)
+│   └── openapi.yaml         # OpenAPI 0.4.1 contract (81 operations, 62 paths)
 ├── cmd/
 │   ├── api/                 # Stateful HTTP + WebSocket server entrypoint
 │   └── migrate/             # CLI SQL migration runner
@@ -236,7 +236,7 @@ coora-backend/
 - **Human leads:** Art Darrell Ridel Rumagit (`@adrr-dev`, schema design, Go service implementation, SQL migrations, security remediation, and Azure VM deployment) and I Komang Andika Putra (`@0xMinomus`, product scope, stack decisions, architecture and deployment review).
 - **AI assistance disclosure (per STACK 2026 rules):**
   - **OpenAI Codex:** Assisted with initial repository scaffolding, instruction setup, and bootstrap documentation on 19 November 2026.
-  - **Antigravity / AI Coding Assistant (Google Deepmind):** Assisted with iterative Go handler/repository authoring, SQL migrations `000001` through `000009`, security fixes (`BE-01` through `BE-09`, anti-SSRF Web Push, PKCE/ticket auth), unit tests (`internal/*/*_test.go`), and synchronization of `ENDPOINT.md` and `api/openapi.yaml`.
+  - **Google Gemini and Claude:** Assisted with iterative Go handler/repository authoring, SQL migrations `000001` through `000009`, security fixes (`BE-01` through `BE-09`, anti-SSRF Web Push, PKCE/ticket auth), unit tests (`internal/*/*_test.go`), and synchronization of `ENDPOINT.md` and `api/openapi.yaml`.
 - **Human verification:** Team members reviewed, formatted (`gofmt`), vetted (`go vet`), race-tested (`go test -race -count=1 ./...`), compiled (`coora-api`), and verified live deployment on Azure VM. Full commit history is inspectable via `git log`.
 
 ## Code of Conduct
