@@ -46,7 +46,6 @@
 - [Verification and Known Limitations](#verification-and-known-limitations)
 - [Project structure](#project-structure)
 - [Provenance and AI Disclosure](#provenance-and-ai-disclosure)
-- [Contributing](#contributing)
 - [Code of Conduct](#code-of-conduct)
 - [Security](#security)
 - [License](#license)
@@ -194,7 +193,6 @@ coora-backend/
 ├── migrations/              # SQL up/down migrations 000001 through 000009 (24 tables)
 ├── references/              # Read-only competition PDFs verified by SHA256SUMS
 ├── CODE_OF_CONDUCT.md
-├── CONTRIBUTING.md
 ├── Dockerfile
 ├── ENDPOINT.md              # Human-readable endpoint contract
 ├── LICENSE                  # Apache License 2.0
@@ -213,10 +211,6 @@ coora-backend/
   - **OpenAI Codex:** Assisted with initial repository scaffolding, instruction setup, and bootstrap documentation on 19 November 2026.
   - **Antigravity / AI Coding Assistant (Google Deepmind):** Assisted with iterative Go handler/repository authoring, SQL migrations `000001` through `000009`, security fixes (`BE-01` through `BE-09`, anti-SSRF Web Push, PKCE/ticket auth), unit tests (`internal/*/*_test.go`), and synchronization of `ENDPOINT.md` and `api/openapi.yaml`.
 - **Human verification:** Team members reviewed, formatted (`gofmt`), vetted (`go vet`), race-tested (`go test -race -count=1 ./...`), compiled (`coora-api`), and verified live deployment on Azure VM. Full commit history is inspectable via `git log`.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). During STACK 2026 (November to December 2026), commits remain restricted to Team `0xAlpha` per competition rules.
 
 ## Code of Conduct
 
