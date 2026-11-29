@@ -1,0 +1,14 @@
+Coora Student Space (Backend)
+Copyright 2026 Team 0xAlpha
+
+Built for STACK 2026 (Case 1: Smarter Campus and Learning),
+organized by Google Developer Groups on Campus, Institut Teknologi Bandung (GDGoC ITB).
+
+This product includes original Go API services, SQL migrations, OpenAPI specs,
+and tests developed by Team 0xAlpha under the Apache License, Version 2.0.
+
+Third-party components and reference exclusions:
+- references/Handbook STACK 2026.pdf is copyright GDGoC ITB and is included
+  read-only as a competition reference document, not covered by this license.
+- Go module dependencies listed in go.mod remain under their respective
+  permissive open-source licenses (MIT, BSD-3-Clause, and Apache-2.0).
