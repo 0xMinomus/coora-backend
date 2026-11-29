@@ -8,6 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-green.svg" alt="License: Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/go-1.27%2B-00ADD8.svg" alt="Go 1.27+" />
   <img src="https://img.shields.io/badge/postgres-Supabase-3ECF8E.svg" alt="Supabase PostgreSQL" />
+  <a href="#live-database-proof"><img src="https://img.shields.io/badge/registered_accounts-382_live-0EA5E9.svg" alt="382 Registered Accounts" /></a>
   <img src="https://img.shields.io/badge/openapi-0.4.1_(81_ops)-6BA539.svg" alt="OpenAPI 0.4.1 (81 operations)" />
   <img src="https://img.shields.io/badge/tests-12_Go_packages_(race)-brightgreen.svg" alt="12 Go packages pass -race" />
   <a href="#stack-2026-and-team-0xalpha"><img src="https://img.shields.io/badge/GDGoC_ITB-STACK_2026_Semifinalist-2563EB.svg" alt="GDGoC ITB STACK 2026 Semifinalist" /></a>
@@ -33,6 +34,7 @@
 
 - [About](#about)
 - [STACK 2026 and Team 0xAlpha](#stack-2026-and-team-0xalpha)
+- [Live Database Proof](#live-database-proof)
 - [Core capabilities](#core-capabilities)
 - [Tech stack](#tech-stack)
 - [Getting started](#getting-started)
@@ -80,6 +82,30 @@ Coora was created for **STACK 2026** (Case 1: Smarter Campus and Learning), orga
   1. Server-side Gemini audio-room summarization and task delegation (consent-gated temporary LiveKit audio buffer deleted after processing, 60 min/user/day free cap, ID/EN structured output).
   2. LiveKit camera toggle and screen/window/tab sharing permissions (no video recording).
   3. Persistence endpoints for Google Forms/Keep/Colab links plus workspace notepad and drawing canvas storage in PostgreSQL.
+
+## Live Database Proof
+
+Direct Supabase PostgreSQL query captured at `2026-11-30 00:06 WITA` (archived identically as [19_Live_DB_Aggregate_Snapshot.jpg](https://drive.google.com/file/d/1GSLH2XDq0W08hIcj3gD82PB-VDPrDKUG/view)) confirming **382 registered accounts** (`350+` milestone exceeded, `373` active non-deleted accounts):
+
+<p align="center">
+  <img src="docs/live-db-snapshot.jpg" alt="Supabase SQL live aggregate snapshot showing 382 registered accounts" width="900" />
+</p>
+
+| Metric | Total (`2026-11-30 00:06 WITA`) |
+|---|---|
+| Registered accounts (total) | `382` |
+| Active accounts (not deleted) | `373` |
+| Workspaces created | `152` |
+| Workspace memberships | `381` |
+| Kanban tasks created | `199` |
+| Task check-ins logged | `61` |
+| Chat messages sent | `354` |
+| Voice notes + chat attachments | `13` |
+| Calendar schedules and availability slots | `76` |
+| Google Docs/Sheets/Slides linked | `75` |
+| Voice room sessions | `78` |
+
+Note: these live production database rows reflect activity from our public usability testing window (`27-29 Nov 2026`) on dummy test workspaces alongside internal team QA sessions.
 
 ## Core capabilities
 
@@ -173,7 +199,8 @@ coora-backend/
 │   ├── api/                 # Stateful HTTP + WebSocket server entrypoint
 │   └── migrate/             # CLI SQL migration runner
 ├── docs/
-│   └── coora-banner.png     # Repository hero banner
+│   ├── coora-banner.png     # Repository hero banner
+│   └── live-db-snapshot.jpg # Supabase SQL aggregate proof (382 accounts)
 ├── internal/
 │   ├── auth/                # Google OAuth2/PKCE, HS256 JWT, refresh tokens, ws-ticket
 │   ├── chat/                # Chat messages, multipart attachments, voice notes
